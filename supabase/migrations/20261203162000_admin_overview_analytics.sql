@@ -220,17 +220,35 @@ BEGIN
       (SELECT COUNT(*) FROM public.profiles
         WHERE last_active_at >= now() - interval '30 days'
           AND last_active_at < now())::bigint AS active_members_30d,
-      COALESCE((SELECT SUM(current_revenue) FROM revenue_by_bucket), 0)::bigint AS revenue_kobo,
+      COALESCE((
+        SELECT SUM(bucket_totals.current_revenue)
+        FROM revenue_by_bucket AS bucket_totals
+      ), 0)::bigint AS revenue_kobo,
       CASE WHEN v_compare THEN
-        (SELECT COALESCE(SUM(previous_revenue), 0)::bigint FROM revenue_by_bucket)
+        (
+          SELECT COALESCE(SUM(bucket_totals.previous_revenue), 0)::bigint
+          FROM revenue_by_bucket AS bucket_totals
+        )
       END AS previous_revenue_kobo,
-      COALESCE((SELECT SUM(current_orders) FROM revenue_by_bucket), 0)::bigint AS orders,
+      COALESCE((
+        SELECT SUM(bucket_totals.current_orders)
+        FROM revenue_by_bucket AS bucket_totals
+      ), 0)::bigint AS orders,
       CASE WHEN v_compare THEN
-        (SELECT COALESCE(SUM(previous_orders), 0)::bigint FROM revenue_by_bucket)
+        (
+          SELECT COALESCE(SUM(bucket_totals.previous_orders), 0)::bigint
+          FROM revenue_by_bucket AS bucket_totals
+        )
       END AS previous_orders,
-      COALESCE((SELECT SUM(current_signups) FROM signups_by_bucket), 0)::bigint AS signups,
+      COALESCE((
+        SELECT SUM(bucket_totals.current_signups)
+        FROM signups_by_bucket AS bucket_totals
+      ), 0)::bigint AS signups,
       CASE WHEN v_compare THEN
-        (SELECT COALESCE(SUM(previous_signups), 0)::bigint FROM signups_by_bucket)
+        (
+          SELECT COALESCE(SUM(bucket_totals.previous_signups), 0)::bigint
+          FROM signups_by_bucket AS bucket_totals
+        )
       END AS previous_signups
   ),
   revenue_json AS (
