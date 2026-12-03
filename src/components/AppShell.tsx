@@ -18,6 +18,13 @@ import {
   Mail,
   GraduationCap,
   CreditCard,
+  ArrowLeft,
+  FileText,
+  Network,
+  Award,
+  History,
+  Activity,
+  ChevronDown,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { UserAvatar } from "@/components/Avatar";
@@ -46,6 +53,17 @@ type NavItem = {
   badge?: boolean;
   comingSoon?: boolean;
 };
+const ADMIN_NAV = [
+  { tab: "overview", label: "Overview", icon: LayoutDashboard },
+  { tab: "crm", label: "Users", icon: Users },
+  { tab: "applications", label: "Applications", icon: FileText },
+  { tab: "cops", label: "CoP Health", icon: Layers },
+  { tab: "content", label: "Content", icon: MessageSquare },
+  { tab: "programs", label: "Programs", icon: Calendar },
+  { tab: "recognition", label: "Recognition", icon: Award },
+  { tab: "audit", label: "Audit log", icon: History },
+  { tab: "analytics", label: "Analytics", icon: Activity },
+] as const;
 const NAV: NavItem[] = [
   { to: "/dashboard", label: "Home", icon: LayoutDashboard },
   { to: "/community", label: "Feeds", icon: MessageSquare },
@@ -69,6 +87,12 @@ export function AppShell() {
   const currentPath = useRouterState({
     select: (r) => `${r.location.pathname}${r.location.searchStr}`,
   });
+  const adminSearch = new URLSearchParams(currentPath.split("?")[1] ?? "");
+  const adminTab = adminSearch.get("tab") ?? "crm";
+  const adminContentSection = adminSearch.get("contentSection") ?? "posts";
+  const adminProgramSection = adminSearch.get("programSection") ?? "events";
+  const [contentOpen, setContentOpen] = useState(false);
+  const [programsOpen, setProgramsOpen] = useState(false);
   const returnPath = safeInternalPath(currentPath);
   const isPublicKnowledgeResource = /^\/knowledge\/[^/]+$/.test(path);
   const isPublicEvent = /^\/event\/[^/]+$/.test(path);
@@ -76,9 +100,18 @@ export function AppShell() {
   const isPublicCatalogPage = path === "/resources" || path === "/events";
   const isPublicSignupPage = path === "/apply";
   const isPublicPage = isPublicContentDetail || isPublicCatalogPage || isPublicSignupPage;
+  const isAdminPortal = isStaff && path.startsWith("/admin");
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const [confirmLogout, setConfirmLogout] = useState(false);
+
+  useEffect(() => {
+    setContentOpen(adminTab === "content");
+  }, [adminTab]);
+
+  useEffect(() => {
+    setProgramsOpen(adminTab === "programs");
+  }, [adminTab]);
 
   useEffect(() => {
     if (!loading && !user && !isPublicPage) {
@@ -103,17 +136,7 @@ export function AppShell() {
       const onboardingNext = currentPath === "/dashboard" ? undefined : returnPath;
       navigate({ href: pathWithNext("/onboarding", onboardingNext), replace: true });
     }
-  }, [
-    loading,
-    user,
-    profile,
-    isStaff,
-    navigate,
-    path,
-    currentPath,
-    returnPath,
-    isPublicPage,
-  ]);
+  }, [loading, user, profile, isStaff, navigate, path, currentPath, returnPath, isPublicPage]);
 
   useEffect(() => {
     if (!user) return;
@@ -169,84 +192,223 @@ export function AppShell() {
   const Sidebar = (
     <aside className="flex h-full w-64 flex-col bg-sidebar text-sidebar-foreground">
       <div className="flex shrink-0 items-center justify-between border-b border-sidebar-border px-4 py-4">
-        <Link to="/dashboard" className="flex items-center">
-          <NiecLogo variant="horizontal" theme="dark" size={48} withTagline />
-        </Link>
+        {isAdminPortal ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                navigate({ to: "/dashboard" });
+              }}
+              aria-label="Back to main sidebar"
+              title="Back to main sidebar"
+              className="rounded-md p-1.5 hover:bg-white/10"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <span className="truncate text-sm font-semibold">Admin portal</span>
+          </div>
+        ) : (
+          <Link to="/dashboard" className="flex items-center">
+            <NiecLogo variant="horizontal" theme="dark" size={48} withTagline />
+          </Link>
+        )}
         <button className="lg:hidden" onClick={() => setOpen(false)}>
           <X className="h-5 w-5" />
         </button>
       </div>
 
       <nav className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4">
-        {NAV.map(({ to, label, icon: Icon, badge, comingSoon }) => {
-          const active = path === to || path.startsWith(to + "/");
-          const itemContent = (
-            <>
-              <Icon className="h-4 w-4" />
-              <span className="flex-1">{label}</span>
-              {comingSoon && (
-                <span className="rounded-full bg-sidebar-accent/20 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-sidebar-accent">
-                  Coming Soon
-                </span>
-              )}
-              {badge && unread > 0 && (
-                <span className="rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                  {unread > 9 ? "9+" : unread}
-                </span>
-              )}
-            </>
-          );
-
-          if (comingSoon) {
-            return (
-              <button
-                key={to}
-                type="button"
-                onClick={() =>
-                  toast.info(
-                    to === "/messages"
-                      ? "Message is not available at the moment"
-                      : `${label} is not available at the moment`,
-                  )
-                }
-                aria-disabled="true"
-                className="my-0.5 flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/60"
+        {isAdminPortal ? (
+          ADMIN_NAV.map(({ tab, label, icon: Icon }) =>
+            tab === "content" ? (
+              <div key={tab}>
+                <button
+                  type="button"
+                  aria-expanded={contentOpen}
+                  aria-controls="admin-content-navigation"
+                  onClick={() => setContentOpen((isOpen) => !isOpen)}
+                  className={cn(
+                    "my-0.5 flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm transition",
+                    adminTab === tab
+                      ? "bg-sidebar-accent/15 text-white"
+                      : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span className="flex-1 text-left">{label}</span>
+                  <ChevronDown
+                    className={cn("h-4 w-4 transition-transform", contentOpen && "rotate-180")}
+                  />
+                </button>
+                {contentOpen && (
+                  <div
+                    id="admin-content-navigation"
+                    className="ml-5 border-l border-sidebar-border pl-3"
+                  >
+                    {(
+                      [
+                        { section: "posts", label: "Posts" },
+                        { section: "rfcs", label: "RFC proposals" },
+                        { section: "polls", label: "Polls" },
+                      ] as const
+                    ).map(({ section, label: sectionLabel }) => (
+                      <Link
+                        key={section}
+                        to="/admin"
+                        search={{ tab: "content", contentSection: section }}
+                        onClick={() => setOpen(false)}
+                        className={cn(
+                          "my-0.5 flex items-center rounded-md px-3 py-2 text-sm transition",
+                          adminTab === "content" && adminContentSection === section
+                            ? "text-white"
+                            : "text-sidebar-foreground/70 hover:bg-white/5 hover:text-white",
+                        )}
+                      >
+                        {sectionLabel}
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : tab === "programs" ? (
+              <div key={tab}>
+                <button
+                  type="button"
+                  aria-expanded={programsOpen}
+                  aria-controls="admin-programs-navigation"
+                  onClick={() => setProgramsOpen((isOpen) => !isOpen)}
+                  className={cn(
+                    "my-0.5 flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm transition",
+                    adminTab === tab
+                      ? "bg-sidebar-accent/15 text-white"
+                      : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span className="flex-1 text-left">{label}</span>
+                  <ChevronDown
+                    className={cn("h-4 w-4 transition-transform", programsOpen && "rotate-180")}
+                  />
+                </button>
+                {programsOpen && (
+                  <div
+                    id="admin-programs-navigation"
+                    className="ml-5 border-l border-sidebar-border pl-3"
+                  >
+                    {(
+                      [
+                        { section: "events", label: "Events" },
+                        { section: "mentorship", label: "Mentorship bookings" },
+                        { section: "resources", label: "Knowledge resources" },
+                        { section: "deals", label: "Deal opportunities" },
+                      ] as const
+                    ).map(({ section, label: sectionLabel }) => (
+                      <Link
+                        key={section}
+                        to="/admin"
+                        search={{ tab: "programs", programSection: section }}
+                        onClick={() => setOpen(false)}
+                        className={cn(
+                          "my-0.5 flex items-center rounded-md px-3 py-2 text-sm transition",
+                          adminTab === "programs" && adminProgramSection === section
+                            ? "text-white"
+                            : "text-sidebar-foreground/70 hover:bg-white/5 hover:text-white",
+                        )}
+                      >
+                        {sectionLabel}
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <Link
+                key={tab}
+                to="/admin"
+                search={{ tab }}
+                onClick={() => setOpen(false)}
+                className={cn(
+                  "my-0.5 flex items-center gap-3 rounded-md px-3 py-2 text-sm transition",
+                  adminTab === tab
+                    ? "bg-sidebar-accent/15 text-white"
+                    : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+                )}
               >
-                {itemContent}
-              </button>
-            );
-          }
+                <Icon className="h-4 w-4" />
+                <span className="flex-1">{label}</span>
+              </Link>
+            ),
+          )
+        ) : (
+          <>
+            {NAV.map(({ to, label, icon: Icon, badge, comingSoon }) => {
+              const active = path === to || path.startsWith(to + "/");
+              const itemContent = (
+                <>
+                  <Icon className="h-4 w-4" />
+                  <span className="flex-1">{label}</span>
+                  {comingSoon && (
+                    <span className="rounded-full bg-sidebar-accent/20 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-sidebar-accent">
+                      Coming Soon
+                    </span>
+                  )}
+                  {badge && unread > 0 && (
+                    <span className="rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                      {unread > 9 ? "9+" : unread}
+                    </span>
+                  )}
+                </>
+              );
 
-          return (
-            <Link
-              key={to}
-              to={to}
-              onClick={() => setOpen(false)}
-              className={cn(
-                "group relative my-0.5 flex items-center gap-3 rounded-md px-3 py-2 text-sm transition",
-                active
-                  ? "bg-sidebar-accent/15 text-white"
-                  : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
-              )}
-            >
-              {itemContent}
-            </Link>
-          );
-        })}
-        {isStaff && (
-          <Link
-            to="/admin"
-            onClick={() => setOpen(false)}
-            className={cn(
-              "mt-3 flex items-center gap-3 rounded-md border border-sidebar-border/60 px-3 py-2 text-sm",
-              path.startsWith("/admin")
-                ? "bg-sidebar-accent/15 text-white"
-                : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+              if (comingSoon) {
+                return (
+                  <button
+                    key={to}
+                    type="button"
+                    onClick={() =>
+                      toast.info(
+                        to === "/messages"
+                          ? "Message is not available at the moment"
+                          : `${label} is not available at the moment`,
+                      )
+                    }
+                    aria-disabled="true"
+                    className="my-0.5 flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/60"
+                  >
+                    {itemContent}
+                  </button>
+                );
+              }
+
+              return (
+                <Link
+                  key={to}
+                  to={to}
+                  onClick={() => setOpen(false)}
+                  className={cn(
+                    "group relative my-0.5 flex items-center gap-3 rounded-md px-3 py-2 text-sm transition",
+                    active
+                      ? "bg-sidebar-accent/15 text-white"
+                      : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+                  )}
+                >
+                  {itemContent}
+                </Link>
+              );
+            })}
+            {isStaff && (
+              <Link
+                to="/admin"
+                search={{ tab: "overview" }}
+                onClick={() => setOpen(false)}
+                className="mt-3 flex items-center gap-3 rounded-md border border-sidebar-border/60 bg-sidebar-accent/15 px-3 py-2 text-sm text-white"
+              >
+                <Settings className="h-4 w-4" />
+                <span className="flex-1">Admin Panel</span>
+              </Link>
             )}
-          >
-            <Settings className="h-4 w-4" />
-            <span className="flex-1">Admin Panel</span>
-          </Link>
+          </>
         )}
       </nav>
 

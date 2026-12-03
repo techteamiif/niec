@@ -1365,6 +1365,27 @@ export type Database = {
         }
         Returns: number
       }
+      admin_overview_analytics: {
+        Args: {
+          _compare: string
+          _from: string
+          _granularity: string
+          _to: string
+        }
+        Returns: {
+          active_members_30d: number
+          orders: number
+          previous_orders: number | null
+          previous_revenue_kobo: number | null
+          previous_signups: number | null
+          revenue_kobo: number
+          revenue_series: Json
+          resolved_granularity: string
+          signups: number
+          signup_series: Json
+          total_users: number
+        }[]
+      }
       admin_get_profiles: {
         Args: { _ids: string[] }
         Returns: {
