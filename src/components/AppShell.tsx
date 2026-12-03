@@ -400,7 +400,7 @@ export function AppShell() {
             {isStaff && (
               <Link
                 to="/admin"
-                search={{ tab: "crm" }}
+                search={{ tab: "overview" }}
                 onClick={() => setOpen(false)}
                 className="mt-3 flex items-center gap-3 rounded-md border border-sidebar-border/60 bg-sidebar-accent/15 px-3 py-2 text-sm text-white"
               >

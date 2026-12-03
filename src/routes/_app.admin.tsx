@@ -90,7 +90,7 @@ export const Route = createFileRoute("/_app/admin")({
         "audit",
         "analytics",
       ])
-      .catch("crm"),
+      .catch("overview"),
     contentSection: z.enum(["posts", "rfcs", "polls"]).catch("posts"),
     programSection: z.enum(["events", "mentorship", "resources", "deals"]).catch("events"),
     from: z.string().date().optional().catch(undefined),
@@ -769,20 +769,6 @@ function OverviewTab() {
               </option>
             ))}
           </CustomSelect>
-          <Button
-            type="button"
-            variant={compareMode === "previous" ? "secondary" : "outline"}
-            className="w-full sm:w-auto"
-            aria-pressed={compareMode === "previous"}
-            disabled={activePreset === "all_time"}
-            onClick={() =>
-              updateSearch({
-                compare: compareMode === "previous" ? "none" : "previous",
-              })
-            }
-          >
-            Compare previous period
-          </Button>
           <CustomSelect
             value={requestedGranularity}
             onValueChange={(value) => {
