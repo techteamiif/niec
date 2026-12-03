@@ -20,6 +20,7 @@ type CustomSelectProps = {
   title?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
+  onCloseAutoFocus?: React.ComponentPropsWithoutRef<typeof SelectContent>["onCloseAutoFocus"];
 };
 
 function getOptionText(children: React.ReactNode): string {
@@ -45,6 +46,7 @@ export function CustomSelect({
   title,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  onCloseAutoFocus,
 }: CustomSelectProps) {
   const options = React.Children.toArray(children).map((child) => {
     if (!React.isValidElement<OptionProps>(child) || child.type !== "option") {
@@ -78,7 +80,7 @@ export function CustomSelect({
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent align="start">
+      <SelectContent align="start" onCloseAutoFocus={onCloseAutoFocus}>
         {options.map((option, index) => (
           <SelectItem key={`option-${index}`} value={`option-${index}`} disabled={option.disabled}>
             {option.label}
