@@ -1,10 +1,13 @@
-import { parseISO, subSeconds } from "date-fns";
+import { formatDistanceToNow, parseISO, subSeconds } from "date-fns";
+import { Link } from "@tanstack/react-router";
+import { ArrowRight } from "lucide-react";
 import {
   Area,
   AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   Line,
   ResponsiveContainer,
   Tooltip,
@@ -25,6 +28,19 @@ export type OverviewSeriesBucket = {
   previousEnd: string | null;
   currentValue: number;
   previousValue: number | null;
+};
+
+export type MembershipTierDataPoint = {
+  label: string;
+  count: number;
+};
+
+export type OverviewActivityItem = {
+  id: string;
+  actor: string;
+  action: string;
+  target: string;
+  createdAt: string;
 };
 
 type ChartPoint = OverviewSeriesBucket & {
@@ -145,6 +161,144 @@ function ChartError({ title, message }: { title: string; message: string }) {
       </CardHeader>
       <CardContent className="flex h-[260px] items-center justify-center">
         <p className="text-sm text-destructive">{message}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function MembershipTierSkeleton() {
+  return (
+    <Card className="lg:col-span-1">
+      <CardHeader>
+        <Skeleton className="h-5 w-40" />
+      </CardHeader>
+      <CardContent>
+        <Skeleton className="h-[280px] w-full" />
+      </CardContent>
+    </Card>
+  );
+}
+
+function MembershipTierChart({
+  data,
+  loading,
+}: {
+  data: MembershipTierDataPoint[];
+  loading: boolean;
+}) {
+  if (loading) return <MembershipTierSkeleton />;
+
+  const maxCount = Math.max(1, ...data.map(({ count }) => count));
+
+  return (
+    <Card className="lg:col-span-1">
+      <CardHeader>
+        <CardTitle className="text-base">Membership snapshot</CardTitle>
+      </CardHeader>
+      <CardContent className="px-3">
+        <ResponsiveContainer width="100%" height={280}>
+          <BarChart
+            data={data}
+            layout="vertical"
+            margin={{ top: 4, right: 40, bottom: 4, left: 0 }}
+          >
+            <CartesianGrid horizontal={false} />
+            <XAxis
+              type="number"
+              allowDecimals={false}
+              domain={[0, maxCount]}
+              tickLine={false}
+              axisLine={false}
+            />
+            <YAxis
+              type="category"
+              dataKey="label"
+              width={120}
+              tickLine={false}
+              axisLine={false}
+              tick={{ fontSize: 12 }}
+              reversed
+            />
+            <Tooltip formatter={(value) => [Number(value).toLocaleString(), "Members"]} />
+            <Bar dataKey="count" fill="#15803d" radius={[0, 4, 4, 0]} maxBarSize={28}>
+              <LabelList dataKey="count" position="right" />
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </CardContent>
+    </Card>
+  );
+}
+
+function RecentActivityCard({
+  items,
+  loading,
+  error,
+}: {
+  items: OverviewActivityItem[];
+  loading: boolean;
+  error?: string;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <CardTitle className="text-base">Recent activity</CardTitle>
+        <Link
+          to="/admin"
+          search={{ tab: "audit" }}
+          className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+        >
+          See all <ArrowRight className="h-3 w-3" />
+        </Link>
+      </CardHeader>
+      <CardContent className="h-[304px] overflow-hidden">
+        {loading ? (
+          <div>
+            {Array.from({ length: 6 }, (_, index) => (
+              <div
+                key={index}
+                className="flex items-center justify-between gap-3 border-b py-1.5 last:border-0"
+              >
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-3 w-2/3" />
+                  <Skeleton className="h-3 w-1/3" />
+                </div>
+                <Skeleton className="h-3 w-16" />
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <p role="alert" className="break-words text-xs text-destructive" title={error}>
+            Could not load recent activity: {error}
+          </p>
+        ) : items.length ? (
+          <div>
+            {items.slice(0, 6).map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-3 border-b py-1.5 last:border-0"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs leading-4">
+                    <span className="font-medium">{item.actor}</span>{" "}
+                    <span className="capitalize">{item.action}</span>
+                  </p>
+                  <p className="truncate text-[11px] leading-4 text-muted-foreground">
+                    {item.target}
+                  </p>
+                </div>
+                <time
+                  dateTime={item.createdAt}
+                  className="shrink-0 whitespace-nowrap text-right text-[10px] text-muted-foreground"
+                >
+                  {formatDistanceToNow(new Date(item.createdAt), { addSuffix: true })}
+                </time>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">No recent activity yet.</p>
+        )}
       </CardContent>
     </Card>
   );
@@ -279,6 +433,11 @@ function SignupsChart({
 export function OverviewCharts({
   revenueSeries,
   signupSeries,
+  membershipTiers,
+  membershipLoading,
+  recentActivity,
+  recentActivityLoading,
+  recentActivityError,
   granularity,
   compare,
   loading,
@@ -287,6 +446,11 @@ export function OverviewCharts({
 }: {
   revenueSeries: OverviewSeriesBucket[] | undefined;
   signupSeries: OverviewSeriesBucket[] | undefined;
+  membershipTiers: MembershipTierDataPoint[];
+  membershipLoading: boolean;
+  recentActivity: OverviewActivityItem[];
+  recentActivityLoading: boolean;
+  recentActivityError?: string;
   granularity: OverviewGranularity;
   compare: boolean;
   loading: boolean;
@@ -298,6 +462,8 @@ export function OverviewCharts({
       <div className="grid gap-4 lg:grid-cols-2">
         <ChartSkeleton />
         <ChartSkeleton />
+        <MembershipTierSkeleton />
+        <RecentActivityCard items={[]} loading error={undefined} />
       </div>
     );
   }
@@ -307,6 +473,12 @@ export function OverviewCharts({
       <div className="grid gap-4 lg:grid-cols-2">
         <ChartError title="Revenue over time" message="Chart data is unavailable." />
         <ChartError title="Signups over time" message="Chart data is unavailable." />
+        <MembershipTierChart data={membershipTiers} loading={membershipLoading} />
+        <RecentActivityCard
+          items={recentActivity}
+          loading={recentActivityLoading}
+          error={recentActivityError}
+        />
       </div>
     );
   }
@@ -318,6 +490,12 @@ export function OverviewCharts({
     <div className="grid gap-4 lg:grid-cols-2">
       <RevenueChart data={revenueData} compare={compare} formatRevenue={formatRevenue} />
       <SignupsChart data={signupData} compare={compare} formatRevenue={formatRevenue} />
+      <MembershipTierChart data={membershipTiers} loading={membershipLoading} />
+      <RecentActivityCard
+        items={recentActivity}
+        loading={recentActivityLoading}
+        error={recentActivityError}
+      />
     </div>
   );
 }
