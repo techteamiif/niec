@@ -25,6 +25,7 @@ import {
   History,
   Activity,
   ChevronDown,
+  Shield,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { UserAvatar } from "@/components/Avatar";
@@ -134,6 +135,7 @@ export function AppShell() {
       user &&
       profile &&
       !isStaff &&
+      profile.account_status === "active" &&
       profile.crm_stage !== "applicant" &&
       path !== "/onboarding" &&
       !isPublicPage
@@ -185,12 +187,39 @@ export function AppShell() {
     loading ||
     !user ||
     !profile ||
-    (!isStaff && profile.crm_stage !== "applicant" && !isPublicPage)
+    (!isStaff &&
+      profile.account_status === "active" &&
+      profile.crm_stage !== "applicant" &&
+      !isPublicPage)
   ) {
     return (
       <div className="flex min-h-screen items-center justify-center text-muted-foreground">
         Loading…
       </div>
+    );
+  }
+
+  if (profile.account_status !== "active" && !isPublicPage) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background p-6">
+        <section className="w-full max-w-lg rounded-2xl border bg-card p-8 text-center shadow-sm">
+          <Shield className="mx-auto mb-4 h-10 w-10 text-muted-foreground" />
+          <h1 className="font-display text-2xl">Account access restricted</h1>
+          <p className="mt-3 text-sm text-muted-foreground">
+            Your account is currently {profile.account_status}.
+            {profile.account_status_reason
+              ? ` ${profile.account_status_reason}`
+              : " Contact NIEC support if you think this is a mistake."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="mt-6 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+          >
+            Sign out
+          </button>
+        </section>
+      </main>
     );
   }
 

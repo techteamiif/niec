@@ -7,6 +7,11 @@ export type AppRole = "member" | "admin" | "super_admin";
 
 export interface Profile {
   id: string;
+  account_status: "active" | "suspended" | "deactivated" | "banned" | "deleted";
+  account_status_reason: string | null;
+  account_status_updated_at: string;
+  account_status_updated_by: string | null;
+  account_deleted_at: string | null;
   full_name: string;
   email: string;
   crm_stage: string;
@@ -141,6 +146,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }, refreshDelay);
     return () => window.clearTimeout(timeout);
   }, [loadProfile, profile, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const channel = supabase
+      .channel(`account-lifecycle-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "account_lifecycle_refresh",
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          void loadProfile(user.id);
+        },
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadProfile, user]);
 
   const refresh = useCallback(async () => {
     if (user) await loadProfile(user.id);

@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { TierBadge } from "@/components/TierBadge";
 import { UserAvatar } from "@/components/Avatar";
 import { TIER_LABELS, ORG_TYPE_LABELS } from "@/lib/niec";
+import { updateAccountLifecycle, type AccountLifecycleStatus } from "@/lib/account.functions";
 import { sanitizeRichText } from "@/lib/rich-text";
 import { toast } from "sonner";
 import {
@@ -126,6 +127,27 @@ const STAGES = [
   { key: "churned", label: "Churned", color: "bg-destructive/15 text-destructive" },
 ] as const;
 
+const ACCOUNT_STATUS_LABELS: Record<AccountLifecycleStatus, string> = {
+  active: "Active",
+  suspended: "Suspended",
+  deactivated: "Deactivated",
+  banned: "Banned",
+  deleted: "Deleted",
+};
+
+function getAccountStatusLabel(status: unknown): string {
+  if (
+    status === "active" ||
+    status === "suspended" ||
+    status === "deactivated" ||
+    status === "banned" ||
+    status === "deleted"
+  ) {
+    return ACCOUNT_STATUS_LABELS[status];
+  }
+  return ACCOUNT_STATUS_LABELS.active;
+}
+
 type Profile = any;
 type Role = { user_id: string; role: "member" | "admin" | "super_admin" };
 type MembershipPaymentSummary = Pick<
@@ -157,6 +179,9 @@ function AdminCRM() {
     ]);
     const profiles = (m ?? []) as Profile[];
     setMembers(profiles);
+    setSelected((current: Profile | null) =>
+      current ? (profiles.find((profile) => profile.id === current.id) ?? current) : current,
+    );
     setMembersLoaded(true);
     setRoles((r ?? []) as Role[]);
 
@@ -263,6 +288,10 @@ function AdminCRM() {
       {
         label: "Organisation type",
         value: (member: Profile) => ORG_TYPE_LABELS[member.organisation_type] ?? "",
+      },
+      {
+        label: "Account status",
+        value: (member: Profile) => getAccountStatusLabel(member.account_status),
       },
       {
         label: "Membership tier",
@@ -375,7 +404,7 @@ function AdminCRM() {
                 aria-label="Filter by membership status"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
-                <option value="all">All statuses</option>
+                <option value="all">All membership statuses</option>
                 <option value="pending">Pending</option>
                 <option value="active">Active</option>
                 <option value="lapsed">Lapsed</option>
@@ -436,8 +465,9 @@ function AdminCRM() {
                   <tr>
                     <th className="p-3">Member</th>
                     <th className="p-3">Organisation</th>
+                    <th className="p-3">Account</th>
                     <th className="p-3">Tier</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">Membership</th>
                     <th className="p-3">Joined</th>
                   </tr>
                 </thead>
@@ -460,6 +490,19 @@ function AdminCRM() {
                           <div className="text-[11px]">
                             {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
                           </div>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] ${
+                              m.account_status === "active"
+                                ? "bg-success/20 text-primary"
+                                : m.account_status === "suspended"
+                                  ? "bg-gold/25 text-gold-foreground"
+                                  : "bg-destructive/15 text-destructive"
+                            }`}
+                          >
+                            {getAccountStatusLabel(m.account_status)}
+                          </span>
                         </td>
                         <td className="p-3">
                           <TierBadge tier={m.membership_tier} />
@@ -1457,8 +1500,21 @@ function MemberDrawer({
   const [stage, setStage] = useState<string>(member.crm_stage ?? "lead");
   const [tier, setTier] = useState<string>(member.membership_tier);
   const [status, setStatus] = useState<string>(member.membership_status);
+  const [accountStatus, setAccountStatus] = useState<AccountLifecycleStatus>(
+    member.account_status ?? "active",
+  );
+  const [accountStatusReason, setAccountStatusReason] = useState<string | null>(
+    member.account_status_reason ?? null,
+  );
+  const [accountActionBusy, setAccountActionBusy] = useState(false);
+  const [signInSyncWarning, setSignInSyncWarning] = useState<string | null>(null);
+  const [banDialogOpen, setBanDialogOpen] = useState(false);
+  const [banReasonDraft, setBanReasonDraft] = useState("");
   const trialExpiry = getMembershipTrialExpiry(member, now);
   const paidPeriod = getPaidMembershipPeriod(member, payment, now, paymentLoadError);
+  const targetIsStaff = roles.some((role) => role === "admin" || role === "super_admin");
+  const canManageAccountLifecycle =
+    member.id !== actorId && (isSuperAdmin || !targetIsStaff);
 
   const reloadBadges = async () => {
     const { data } = await supabase
@@ -1474,6 +1530,7 @@ function MemberDrawer({
     setStage(member.crm_stage ?? "lead");
     setTier(member.membership_tier);
     setStatus(member.membership_status);
+    setAccountStatusReason(member.account_status_reason ?? null);
     (async () => {
       const [{ data: n }, { data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
         [
@@ -1511,6 +1568,12 @@ function MemberDrawer({
     })();
   }, [member.id]);
 
+  useEffect(() => {
+    setAccountStatus(member.account_status ?? "active");
+    setAccountStatusReason(member.account_status_reason ?? null);
+    setSignInSyncWarning(null);
+  }, [member.id, member.account_status, member.account_status_reason]);
+
   const updateProfile = async (patch: Record<string, any>, action: AuditAction, metadata?: any) => {
     const { error } = await supabase
       .from("profiles")
@@ -1547,6 +1610,45 @@ function MemberDrawer({
       val === "suspended" ? "member.suspend" : "member.reactivate",
       { from: member.membership_status, to: val },
     );
+  };
+
+  const changeAccountStatus = async (
+    nextStatus: AccountLifecycleStatus,
+    reason?: string,
+    retrySignInSync = false,
+  ) => {
+    const confirmation: Partial<Record<AccountLifecycleStatus, string>> = {
+      suspended:
+        "Suspend this account? The member can still sign in but will only see an access notice.",
+      deactivated: "Deactivate this account? The member will no longer be able to sign in.",
+      deleted:
+        "Soft delete this account? It will be hidden and sign-in blocked, but its data can be restored.",
+    }[nextStatus];
+    if (!retrySignInSync && confirmation && !window.confirm(confirmation)) return;
+
+    setAccountActionBusy(true);
+    try {
+      const result = await updateAccountLifecycle({
+        data: {
+          targetId: member.id,
+          status: nextStatus,
+          reason,
+          retrySignInSync,
+        },
+      });
+      setAccountStatus(nextStatus);
+      setAccountStatusReason(nextStatus === "active" ? null : reason?.trim() || null);
+      setSignInSyncWarning(result.warning);
+      setBanDialogOpen(false);
+      setBanReasonDraft("");
+      if (result.warning) toast.error(result.warning);
+      else toast.success(`Account ${ACCOUNT_STATUS_LABELS[nextStatus].toLowerCase()}.`);
+      onChanged();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update account status.");
+    } finally {
+      setAccountActionBusy(false);
+    }
   };
 
   const addTag = async () => {
@@ -1714,7 +1816,7 @@ function MemberDrawer({
             options={Object.entries(TIER_LABELS).map(([k, v]) => ({ value: k, label: v }))}
           />
           <Pick
-            label="Status"
+            label="Membership status"
             value={status}
             onChange={saveStatus}
             options={(status === "pending"
@@ -1723,6 +1825,156 @@ function MemberDrawer({
             ).map((s) => ({ value: s, label: s }))}
           />
         </div>
+
+        <Section title="Account lifecycle" icon={Shield}>
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">Account status</span>
+              <span className="rounded bg-muted px-2 py-0.5 text-xs">
+                {ACCOUNT_STATUS_LABELS[accountStatus]}
+              </span>
+            </div>
+            {accountStatus === "banned" && accountStatusReason && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs">
+                Ban reason: {accountStatusReason}
+              </p>
+            )}
+            {canManageAccountLifecycle ? (
+              <>
+                {signInSyncWarning && (
+                  <div className="space-y-2" role="alert">
+                    <p className="text-xs text-destructive">{signInSyncWarning}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() =>
+                        void changeAccountStatus(
+                          accountStatus,
+                          accountStatus === "banned" ? (accountStatusReason ?? "") : undefined,
+                          true,
+                        )
+                      }
+                    >
+                      Retry sign-in access sync
+                    </Button>
+                  </div>
+                )}
+                {accountStatus !== "active" && accountStatus !== "deleted" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={accountActionBusy}
+                    onClick={() => void changeAccountStatus("active")}
+                  >
+                    {accountStatus === "suspended" || accountStatus === "banned"
+                      ? "Reinstate account"
+                      : "Activate account"}
+                  </Button>
+                )}
+                {accountStatus === "active" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={accountActionBusy}
+                    onClick={() => void changeAccountStatus("suspended")}
+                  >
+                    Suspend account
+                  </Button>
+                )}
+                {accountStatus !== "deleted" && accountStatus !== "deactivated" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={accountActionBusy}
+                    onClick={() => void changeAccountStatus("deactivated")}
+                  >
+                    Deactivate account
+                  </Button>
+                )}
+                {accountStatus !== "deleted" && accountStatus !== "banned" && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={accountActionBusy}
+                    onClick={() => {
+                      setBanReasonDraft("");
+                      setBanDialogOpen(true);
+                    }}
+                  >
+                    Ban account
+                  </Button>
+                )}
+                {accountStatus !== "deleted" ? (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={accountActionBusy}
+                    onClick={() => void changeAccountStatus("deleted")}
+                  >
+                    Soft delete
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={accountActionBusy}
+                    onClick={() => void changeAccountStatus("active")}
+                  >
+                    Restore account
+                  </Button>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Only a super admin can manage staff accounts, and admins cannot change their own
+                account status.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Account access is separate from membership status, tier, and payment history.
+            </p>
+          </div>
+          <Dialog open={banDialogOpen} onOpenChange={setBanDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Ban account</DialogTitle>
+              </DialogHeader>
+              <p className="text-sm text-muted-foreground">
+                The member will be blocked from signing in. A reason is required and recorded in
+                the admin audit log.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="account-ban-reason">Reason (required)</Label>
+                <Textarea
+                  id="account-ban-reason"
+                  value={banReasonDraft}
+                  onChange={(event) => setBanReasonDraft(event.target.value)}
+                  maxLength={1000}
+                  rows={4}
+                />
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBanDialogOpen(false)}
+                  disabled={accountActionBusy}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={accountActionBusy || !banReasonDraft.trim()}
+                  onClick={() => void changeAccountStatus("banned", banReasonDraft)}
+                >
+                  Ban account
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </Section>
 
         <Section title="Tags" icon={TagIcon}>
           <div className="flex flex-wrap gap-1">
@@ -1834,12 +2086,19 @@ function MemberDrawer({
             {audit.map((a) => (
               <div
                 key={a.id}
-                className="flex items-center justify-between rounded-md border p-2 text-xs"
+                className="rounded-md border p-2 text-xs"
               >
-                <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
-                <span className="text-muted-foreground">
-                  {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
+                  <span className="text-muted-foreground">
+                    {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
+                  </span>
+                </div>
+                {typeof a.metadata?.reason === "string" && a.metadata.reason && (
+                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                    Reason: {a.metadata.reason}
+                  </p>
+                )}
               </div>
             ))}
             {audit.length === 0 && (
@@ -3885,7 +4144,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
     return m;
   }, [members]);
 
-  const rows = useMemo(() => {
+  const allRows = useMemo(() => {
     const appsByEmail = new Map<string, AppRow[]>();
     const appsByPaymentReference = new Map<string, AppRow>();
     for (const app of apps) {
@@ -3933,8 +4192,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         payments: [],
         successfulAmountKobo: 0,
       }));
+    return [...paymentRows, ...applicationRows];
+  }, [apps, pays]);
+
+  const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return [...paymentRows, ...applicationRows]
+    return allRows
       .filter((row) => {
         const app = row.app;
         const payment = row.payment;
@@ -3972,7 +4235,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         const bDate = b.payment?.paid_at ?? b.payment?.created_at ?? b.app?.created_at ?? "";
         return bDate.localeCompare(aDate);
       });
-  }, [apps, pays, q, profileByEmail, requestedTierFilter, paymentFilter, accountTierFilter]);
+  }, [allRows, q, profileByEmail, requestedTierFilter, paymentFilter, accountTierFilter]);
 
   const totals = useMemo(() => {
     const paid = pays.filter((p) => p.status === "success");
@@ -3987,12 +4250,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
       if (payment.status !== "success") pendingEmails.add(email);
     }
     return {
-      apps: apps.length,
+      memberships: allRows.length,
       pendingPay: pendingEmails.size,
       collected: paid.reduce((s, p) => s + (p.amount_kobo ?? 0), 0),
       paidCount: paid.length,
     };
-  }, [apps, pays, payByEmail]);
+  }, [apps, pays, payByEmail, allRows]);
 
   return (
     <div className="flex-1 p-6 lg:p-8">
@@ -4002,7 +4265,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         paid tiers are granted after payment verification.
       </p>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Membership" value={loading ? "—" : totals.apps} />
+        <MetricCard label="Membership" value={loading ? "—" : totals.memberships} />
         <MetricCard
           label="Awaiting payment"
           value={loading ? "—" : totals.pendingPay}
