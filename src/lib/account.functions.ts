@@ -12,7 +12,6 @@ export const updateAccountLifecycle = createServerFn({ method: "POST" })
       targetId: string;
       status: AccountLifecycleStatus;
       reason?: string;
-      retrySignInSync?: boolean;
     }) => {
       if (
         !input ||
@@ -27,9 +26,6 @@ export const updateAccountLifecycle = createServerFn({ method: "POST" })
       }
       if (input.reason != null && typeof input.reason !== "string") {
         throw new Error("The reason must be text.");
-      }
-      if (input.retrySignInSync != null && typeof input.retrySignInSync !== "boolean") {
-        throw new Error("Invalid sign-in sync request.");
       }
       const reason = input.reason?.trim() ?? "";
       if (input.status === "banned" && !reason) {
@@ -58,49 +54,16 @@ export const updateAccountLifecycle = createServerFn({ method: "POST" })
     if (claimsError || !actorId) throw new Error("Your session could not be verified. Sign in again.");
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: actorRoles, error: actorRolesError } = await supabaseAdmin
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", actorId);
-    if (actorRolesError) throw new Error(`Could not verify admin access: ${actorRolesError.message}`);
-    if (!actorRoles?.some(({ role }) => role === "admin" || role === "super_admin")) {
-      throw new Error("Admin access required.");
-    }
-
-    const { data: actorProfile, error: actorProfileError } = await supabaseAdmin
-      .from("profiles")
-      .select("account_status")
-      .eq("id", actorId)
-      .maybeSingle();
-    if (actorProfileError) {
-      throw new Error(`Could not verify admin account status: ${actorProfileError.message}`);
-    }
-    if (!actorProfile || actorProfile.account_status !== "active") {
-      throw new Error("Only an active admin can manage accounts.");
-    }
-
-    const { data: target, error: targetError } = await supabaseAdmin
-      .from("profiles")
-      .select("account_status")
-      .eq("id", data.targetId)
-      .maybeSingle();
-    if (targetError) throw new Error(`Could not load the account: ${targetError.message}`);
-    if (!target) throw new Error("Account not found.");
-    if (
-      target.account_status === "active" &&
-      data.status === "active" &&
-      !data.retrySignInSync
-    ) {
-      return { status: data.status, warning: null };
-    }
-
     const { error: lifecycleError } = await supabaseAdmin.rpc("admin_set_account_lifecycle", {
       _actor_id: actorId,
       _target_id: data.targetId,
       _status: data.status,
       _reason: data.reason,
     });
-    if (lifecycleError) throw new Error(`Could not update the account: ${lifecycleError.message}`);
+    if (lifecycleError) {
+      if (lifecycleError.message === "forbidden") throw new Error("Admin access required.");
+      throw new Error(`Could not update the account: ${lifecycleError.message}`);
+    }
 
     const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(data.targetId, {
       ban_duration: SIGN_IN_BLOCKED_STATUSES.includes(data.status) ? "876000h" : "none",

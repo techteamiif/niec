@@ -1633,7 +1633,6 @@ function MemberDrawer({
           targetId: member.id,
           status: nextStatus,
           reason,
-          retrySignInSync,
         },
       });
       setAccountStatus(nextStatus);
@@ -1825,156 +1824,6 @@ function MemberDrawer({
             ).map((s) => ({ value: s, label: s }))}
           />
         </div>
-
-        <Section title="Account lifecycle" icon={Shield}>
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium">Account status</span>
-              <span className="rounded bg-muted px-2 py-0.5 text-xs">
-                {ACCOUNT_STATUS_LABELS[accountStatus]}
-              </span>
-            </div>
-            {accountStatus === "banned" && accountStatusReason && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs">
-                Ban reason: {accountStatusReason}
-              </p>
-            )}
-            {canManageAccountLifecycle ? (
-              <>
-                {signInSyncWarning && (
-                  <div className="space-y-2" role="alert">
-                    <p className="text-xs text-destructive">{signInSyncWarning}</p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={accountActionBusy}
-                      onClick={() =>
-                        void changeAccountStatus(
-                          accountStatus,
-                          accountStatus === "banned" ? (accountStatusReason ?? "") : undefined,
-                          true,
-                        )
-                      }
-                    >
-                      Retry sign-in access sync
-                    </Button>
-                  </div>
-                )}
-                {accountStatus !== "active" && accountStatus !== "deleted" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={accountActionBusy}
-                    onClick={() => void changeAccountStatus("active")}
-                  >
-                    {accountStatus === "suspended" || accountStatus === "banned"
-                      ? "Reinstate account"
-                      : "Activate account"}
-                  </Button>
-                )}
-                {accountStatus === "active" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={accountActionBusy}
-                    onClick={() => void changeAccountStatus("suspended")}
-                  >
-                    Suspend account
-                  </Button>
-                )}
-                {accountStatus !== "deleted" && accountStatus !== "deactivated" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={accountActionBusy}
-                    onClick={() => void changeAccountStatus("deactivated")}
-                  >
-                    Deactivate account
-                  </Button>
-                )}
-                {accountStatus !== "deleted" && accountStatus !== "banned" && (
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    disabled={accountActionBusy}
-                    onClick={() => {
-                      setBanReasonDraft("");
-                      setBanDialogOpen(true);
-                    }}
-                  >
-                    Ban account
-                  </Button>
-                )}
-                {accountStatus !== "deleted" ? (
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    disabled={accountActionBusy}
-                    onClick={() => void changeAccountStatus("deleted")}
-                  >
-                    Soft delete
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={accountActionBusy}
-                    onClick={() => void changeAccountStatus("active")}
-                  >
-                    Restore account
-                  </Button>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Only a super admin can manage staff accounts, and admins cannot change their own
-                account status.
-              </p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Account access is separate from membership status, tier, and payment history.
-            </p>
-          </div>
-          <Dialog open={banDialogOpen} onOpenChange={setBanDialogOpen}>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Ban account</DialogTitle>
-              </DialogHeader>
-              <p className="text-sm text-muted-foreground">
-                The member will be blocked from signing in. A reason is required and recorded in
-                the admin audit log.
-              </p>
-              <div className="space-y-2">
-                <Label htmlFor="account-ban-reason">Reason (required)</Label>
-                <Textarea
-                  id="account-ban-reason"
-                  value={banReasonDraft}
-                  onChange={(event) => setBanReasonDraft(event.target.value)}
-                  maxLength={1000}
-                  rows={4}
-                />
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setBanDialogOpen(false)}
-                  disabled={accountActionBusy}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={accountActionBusy || !banReasonDraft.trim()}
-                  onClick={() => void changeAccountStatus("banned", banReasonDraft)}
-                >
-                  Ban account
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </Section>
 
         <Section title="Tags" icon={TagIcon}>
           <div className="flex flex-wrap gap-1">
@@ -2261,6 +2110,158 @@ function MemberDrawer({
               <Mail className="h-3 w-3" /> Open DM
             </a>
           </div>
+        </Section>
+
+        <Section title="Account lifecycle" icon={Shield}>
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">Account status</span>
+              <span className="rounded bg-muted px-2 py-0.5 text-xs">
+                {ACCOUNT_STATUS_LABELS[accountStatus]}
+              </span>
+            </div>
+            {accountStatus === "banned" && accountStatusReason && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs">
+                Ban reason: {accountStatusReason}
+              </p>
+            )}
+            {canManageAccountLifecycle ? (
+              <>
+                {signInSyncWarning && (
+                  <div className="space-y-2" role="alert">
+                    <p className="text-xs text-destructive">{signInSyncWarning}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() =>
+                        void changeAccountStatus(
+                          accountStatus,
+                          accountStatus === "banned" ? (accountStatusReason ?? "") : undefined,
+                          true,
+                        )
+                      }
+                    >
+                      Retry sign-in access sync
+                    </Button>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {accountStatus !== "active" && accountStatus !== "deleted" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("active")}
+                    >
+                      {accountStatus === "suspended" || accountStatus === "banned"
+                        ? "Reinstate account"
+                        : "Activate account"}
+                    </Button>
+                  )}
+                  {accountStatus === "active" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("suspended")}
+                    >
+                      Suspend account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" && accountStatus !== "deactivated" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("deactivated")}
+                    >
+                      Deactivate account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" && accountStatus !== "banned" && (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={accountActionBusy}
+                      onClick={() => {
+                        setBanReasonDraft("");
+                        setBanDialogOpen(true);
+                      }}
+                    >
+                      Ban account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("deleted")}
+                    >
+                      Delete
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("active")}
+                    >
+                      Restore account
+                    </Button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Only a super admin can manage staff accounts, and admins cannot change their own
+                account status.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Account access is separate from membership status, tier, and payment history.
+            </p>
+          </div>
+          <Dialog open={banDialogOpen} onOpenChange={setBanDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Ban account</DialogTitle>
+              </DialogHeader>
+              <p className="text-sm text-muted-foreground">
+                The member will be blocked from signing in. A reason is required and recorded in
+                the admin audit log.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="account-ban-reason">Reason (required)</Label>
+                <Textarea
+                  id="account-ban-reason"
+                  value={banReasonDraft}
+                  onChange={(event) => setBanReasonDraft(event.target.value)}
+                  maxLength={1000}
+                  rows={4}
+                />
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBanDialogOpen(false)}
+                  disabled={accountActionBusy}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={accountActionBusy || !banReasonDraft.trim()}
+                  onClick={() => void changeAccountStatus("banned", banReasonDraft)}
+                >
+                  Ban account
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </Section>
       </aside>
     </div>

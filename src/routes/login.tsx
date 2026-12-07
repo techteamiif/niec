@@ -77,8 +77,13 @@ function LoginPage() {
         if (error) throw error;
         toast.success("Magic link sent", { description: "Check your inbox to sign in." });
       }
-    } catch (err: any) {
-      toast.error(err?.message ?? "Authentication failed");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Authentication failed";
+      if (mode === "signin" && message.toLowerCase().includes("ban")) {
+        toast.error("This account is inactive and cannot sign in. Please contact NIEC support.");
+      } else {
+        toast.error(message);
+      }
     } finally {
       setBusy(false);
     }
