@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 
 export type AccountLifecycleStatus = "active" | "suspended" | "deactivated" | "banned" | "deleted";
 
-const SIGN_IN_BLOCKED_STATUSES: AccountLifecycleStatus[] = ["deactivated", "banned", "deleted"];
+const AUTH_BANNED_STATUSES: AccountLifecycleStatus[] = ["banned"];
 
 export const updateAccountLifecycle = createServerFn({ method: "POST" })
   .inputValidator(
@@ -66,7 +66,7 @@ export const updateAccountLifecycle = createServerFn({ method: "POST" })
     }
 
     const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(data.targetId, {
-      ban_duration: SIGN_IN_BLOCKED_STATUSES.includes(data.status) ? "876000h" : "none",
+      ban_duration: AUTH_BANNED_STATUSES.includes(data.status) ? "876000h" : "none",
     });
     return {
       status: data.status,

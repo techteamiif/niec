@@ -1636,11 +1636,16 @@ function MemberDrawer({
         },
       });
       setAccountStatus(nextStatus);
-      setAccountStatusReason(nextStatus === "active" ? null : reason?.trim() || null);
+      setAccountStatusReason(
+        nextStatus === "active"
+          ? null
+          : reason?.trim() || (retrySignInSync ? accountStatusReason : null),
+      );
       setSignInSyncWarning(result.warning);
       setBanDialogOpen(false);
       setBanReasonDraft("");
       if (result.warning) toast.error(result.warning);
+      else if (retrySignInSync) toast.success("Sign-in status synced.");
       else toast.success(`Account ${ACCOUNT_STATUS_LABELS[nextStatus].toLowerCase()}.`);
       onChanged();
     } catch (error) {
@@ -2146,6 +2151,23 @@ function MemberDrawer({
                     </Button>
                   </div>
                 )}
+                {!signInSyncWarning &&
+                  (accountStatus === "deactivated" || accountStatus === "deleted") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() =>
+                        void changeAccountStatus(
+                          accountStatus,
+                          accountStatusReason ?? undefined,
+                          true,
+                        )
+                      }
+                    >
+                      Sync sign-in status
+                    </Button>
+                  )}
                 <div className="flex flex-wrap gap-2">
                   {accountStatus !== "active" && accountStatus !== "deleted" && (
                     <Button

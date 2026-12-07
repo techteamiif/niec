@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { useAuth } from "@/lib/auth";
+import { useAuth, type Profile } from "@/lib/auth";
 import { ShieldCheck, Eye, EyeOff } from "lucide-react";
 import { PublicHeader } from "@/components/PublicHeader";
 import { pathWithNext, safeReturnPath } from "@/lib/safe-navigation";
@@ -12,6 +12,33 @@ function getPostLoginPath(next: string, requiresOnboarding: boolean) {
   return next === "/dashboard" || next === "/onboarding"
     ? "/onboarding"
     : pathWithNext("/onboarding", next);
+}
+
+function isSignInBlocked(status: Profile["account_status"]) {
+  return status === "deactivated" || status === "banned" || status === "deleted";
+}
+
+function getSignInRestrictionMessage(status: Profile["account_status"]) {
+  switch (status) {
+    case "banned":
+      return "This account has been banned and cannot sign in. Please contact NIEC support.";
+    case "deactivated":
+      return "This account has been deactivated and cannot sign in. Please contact NIEC support.";
+    case "deleted":
+      return "This account has been deleted and cannot sign in. Please contact NIEC support.";
+    default:
+      return "This account cannot sign in. Please contact NIEC support.";
+  }
+}
+
+async function rejectRestrictedSignIn(status: Profile["account_status"]) {
+  const message = getSignInRestrictionMessage(status);
+  const { error } = await supabase.auth.signOut({ scope: "local" });
+  if (error) {
+    toast.error(`${message} Please sign out and try again.`);
+    return;
+  }
+  toast.error(message);
 }
 
 export const Route = createFileRoute("/login")({
@@ -43,11 +70,15 @@ function LoginPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (loading || !user || !profile || navigationStarted.current) return;
+    if (loading || busy || !user || !profile || navigationStarted.current) return;
     navigationStarted.current = true;
+    if (isSignInBlocked(profile.account_status)) {
+      void rejectRestrictedSignIn(profile.account_status);
+      return;
+    }
     const destination = getPostLoginPath(next, !isStaff && profile.crm_stage !== "applicant");
     void navigate({ href: destination, replace: true });
-  }, [loading, user, profile, isStaff, navigate, next]);
+  }, [loading, busy, user, profile, isStaff, navigate, next]);
 
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,11 +87,20 @@ function LoginPage() {
       if (mode === "signin") {
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
-        const [{ data: memberProfile, error: profileError }, { data: roles, error: rolesError }] = await Promise.all([
-          supabase.rpc("get_my_profile").maybeSingle(),
-          supabase.from("user_roles").select("role").eq("user_id", data.user.id),
-        ]);
+        const { data: memberProfile, error: profileError } = await supabase
+          .rpc("get_my_profile")
+          .maybeSingle();
         if (profileError) throw profileError;
+        if (!memberProfile) throw new Error("Could not load your account status.");
+        if (isSignInBlocked(memberProfile.account_status)) {
+          navigationStarted.current = true;
+          await rejectRestrictedSignIn(memberProfile.account_status);
+          return;
+        }
+        const { data: roles, error: rolesError } = await supabase
+          .from("user_roles")
+          .select("role")
+          .eq("user_id", data.user.id);
         if (rolesError) throw rolesError;
         navigationStarted.current = true;
         const staff = (roles ?? []).some(({ role }) => role === "admin" || role === "super_admin");
@@ -80,7 +120,7 @@ function LoginPage() {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Authentication failed";
       if (mode === "signin" && message.toLowerCase().includes("ban")) {
-        toast.error("This account is inactive and cannot sign in. Please contact NIEC support.");
+        toast.error(getSignInRestrictionMessage("banned"));
       } else {
         toast.error(message);
       }
