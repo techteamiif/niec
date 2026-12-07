@@ -255,6 +255,45 @@ function AdminCRM() {
     setTagFilter("all");
   };
 
+  const exportFilteredMembers = () => {
+    const columns = [
+      { label: "Name", value: (member: Profile) => member.full_name },
+      { label: "Email", value: (member: Profile) => member.email },
+      { label: "Organisation", value: (member: Profile) => member.organisation_name },
+      {
+        label: "Organisation type",
+        value: (member: Profile) => ORG_TYPE_LABELS[member.organisation_type] ?? "",
+      },
+      {
+        label: "Membership tier",
+        value: (member: Profile) => TIER_LABELS[member.membership_tier] ?? member.membership_tier,
+      },
+      { label: "Membership status", value: (member: Profile) => member.membership_status },
+      {
+        label: "Joined",
+        value: (member: Profile) =>
+          member.joined_at ? format(new Date(member.joined_at), "PP") : "",
+      },
+    ];
+    const escapeCsvValue = (value: unknown) => {
+      let text = value == null ? "" : String(value);
+      if (/^[\t\r\n=+\-@]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const csv = [
+      columns.map(({ label }) => escapeCsvValue(label)).join(","),
+      ...filtered.map((member) =>
+        columns.map(({ value }) => escapeCsvValue(value(member))).join(","),
+      ),
+    ].join("\r\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `members-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const pageTitle = {
     overview: "Overview",
     crm: "User Management",
@@ -286,11 +325,16 @@ function AdminCRM() {
   return (
     <div className="flex min-h-[calc(100vh-3.5rem)] flex-col">
       <header className="sticky top-14 z-20 border-b bg-card px-6 py-4 lg:px-10">
-        <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="font-sans text-2xl font-semibold">{pageTitle}</h1>
             <p className="font-sans text-xs text-muted-foreground">{pageDescription}</p>
           </div>
+          {tab === "crm" && (
+            <Button type="button" onClick={exportFilteredMembers} disabled={filtered.length === 0}>
+              Export as CSV
+            </Button>
+          )}
         </div>
       </header>
 
@@ -392,7 +436,6 @@ function AdminCRM() {
                   <tr>
                     <th className="p-3">Member</th>
                     <th className="p-3">Organisation</th>
-                    <th className="p-3">Stage</th>
                     <th className="p-3">Tier</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Joined</th>
@@ -400,7 +443,6 @@ function AdminCRM() {
                 </thead>
                 <tbody>
                   {filtered.map((m) => {
-                    const stage = STAGES.find((s) => s.key === m.crm_stage) ?? STAGES[0];
                     return (
                       <tr
                         key={m.id}
@@ -418,11 +460,6 @@ function AdminCRM() {
                           <div className="text-[11px]">
                             {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
                           </div>
-                        </td>
-                        <td className="p-3">
-                          <span className={`rounded px-2 py-0.5 text-[11px] ${stage.color}`}>
-                            {stage.label}
-                          </span>
                         </td>
                         <td className="p-3">
                           <TierBadge tier={m.membership_tier} />
