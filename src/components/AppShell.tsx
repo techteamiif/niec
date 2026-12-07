@@ -56,13 +56,18 @@ type NavItem = {
 const ADMIN_NAV = [
   { tab: "overview", label: "Overview", icon: LayoutDashboard },
   { tab: "crm", label: "Users", icon: Users },
-  { tab: "applications", label: "Applications", icon: FileText },
+  { tab: "applications", label: "Membership", icon: FileText },
   { tab: "cops", label: "CoP Health", icon: Layers },
   { tab: "content", label: "Content", icon: MessageSquare },
   { tab: "programs", label: "Programs", icon: Calendar },
   { tab: "recognition", label: "Recognition", icon: Award },
   { tab: "audit", label: "Audit log", icon: History },
-  { tab: "analytics", label: "Analytics", icon: Activity },
+  // { tab: "analytics", label: "Analytics", icon: Activity },
+] as const;
+const STANDALONE_PROGRAMS = [
+  { section: "mentorship", label: "Mentorship bookings", icon: GraduationCap },
+  { section: "resources", label: "Knowledge resources", icon: BookOpen },
+  { section: "deals", label: "Deal opportunities", icon: Briefcase },
 ] as const;
 const NAV: NavItem[] = [
   { to: "/dashboard", label: "Home", icon: LayoutDashboard },
@@ -110,8 +115,8 @@ export function AppShell() {
   }, [adminTab]);
 
   useEffect(() => {
-    setProgramsOpen(adminTab === "programs");
-  }, [adminTab]);
+    setProgramsOpen(adminTab === "programs" && adminProgramSection === "events");
+  }, [adminTab, adminProgramSection]);
 
   useEffect(() => {
     if (!loading && !user && !isPublicPage) {
@@ -280,7 +285,7 @@ export function AppShell() {
                   onClick={() => setProgramsOpen((isOpen) => !isOpen)}
                   className={cn(
                     "my-0.5 flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm transition",
-                    adminTab === tab
+                    adminTab === tab && adminProgramSection === "events"
                       ? "bg-sidebar-accent/15 text-white"
                       : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
                   )}
@@ -296,31 +301,43 @@ export function AppShell() {
                     id="admin-programs-navigation"
                     className="ml-5 border-l border-sidebar-border pl-3"
                   >
-                    {(
-                      [
-                        { section: "events", label: "Events" },
-                        { section: "mentorship", label: "Mentorship bookings" },
-                        { section: "resources", label: "Knowledge resources" },
-                        { section: "deals", label: "Deal opportunities" },
-                      ] as const
-                    ).map(({ section, label: sectionLabel }) => (
-                      <Link
-                        key={section}
-                        to="/admin"
-                        search={{ tab: "programs", programSection: section }}
-                        onClick={() => setOpen(false)}
-                        className={cn(
-                          "my-0.5 flex items-center rounded-md px-3 py-2 text-sm transition",
-                          adminTab === "programs" && adminProgramSection === section
-                            ? "text-white"
-                            : "text-sidebar-foreground/70 hover:bg-white/5 hover:text-white",
-                        )}
-                      >
-                        {sectionLabel}
-                      </Link>
-                    ))}
+                    {([{ section: "events", label: "Events" }] as const).map(
+                      ({ section, label: sectionLabel }) => (
+                        <Link
+                          key={section}
+                          to="/admin"
+                          search={{ tab: "programs", programSection: section }}
+                          onClick={() => setOpen(false)}
+                          className={cn(
+                            "my-0.5 flex items-center rounded-md px-3 py-2 text-sm transition",
+                            adminTab === "programs" && adminProgramSection === section
+                              ? "text-white"
+                              : "text-sidebar-foreground/70 hover:bg-white/5 hover:text-white",
+                          )}
+                        >
+                          {sectionLabel}
+                        </Link>
+                      ),
+                    )}
                   </div>
                 )}
+                {STANDALONE_PROGRAMS.map(({ section, label: sectionLabel, icon: SectionIcon }) => (
+                  <Link
+                    key={section}
+                    to="/admin"
+                    search={{ tab: "programs", programSection: section }}
+                    onClick={() => setOpen(false)}
+                    className={cn(
+                      "my-0.5 flex items-center gap-3 rounded-md px-3 py-2 text-sm transition",
+                      adminTab === "programs" && adminProgramSection === section
+                        ? "bg-sidebar-accent/15 text-white"
+                        : "text-sidebar-foreground/80 hover:bg-white/5 hover:text-white",
+                    )}
+                  >
+                    <SectionIcon className="h-4 w-4" />
+                    <span className="flex-1">{sectionLabel}</span>
+                  </Link>
+                ))}
               </div>
             ) : (
               <Link

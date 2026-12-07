@@ -13,6 +13,7 @@ import {
   format,
   formatDistance,
   formatDistanceToNow,
+  formatDistanceToNowStrict,
   parseISO,
   startOfDay,
   startOfMonth,
@@ -47,9 +48,18 @@ import {
   Plus,
   Pencil,
   Star,
-  CreditCard,
 } from "lucide-react";
 import { COPS } from "@/lib/niec";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -57,6 +67,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { CreatePublicationDialog } from "@/components/admin/CreatePublicationDialog";
 import { EditPublicationDialog } from "@/components/admin/EditPublicationDialog";
@@ -69,6 +80,7 @@ import { Calendar as DateRangeCalendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   OverviewCharts,
+  type OverviewActivityItem,
   type OverviewGranularity,
   type OverviewSeriesBucket,
 } from "@/components/admin/OverviewCharts";
@@ -125,6 +137,7 @@ function AdminCRM() {
   const { tab, contentSection, programSection } = Route.useSearch();
   const [clock, setClock] = useState(Date.now());
   const [members, setMembers] = useState<Profile[]>([]);
+  const [membersLoaded, setMembersLoaded] = useState(false);
   const [latestPayments, setLatestPayments] = useState<Record<string, MembershipPaymentSummary>>(
     {},
   );
@@ -144,6 +157,7 @@ function AdminCRM() {
     ]);
     const profiles = (m ?? []) as Profile[];
     setMembers(profiles);
+    setMembersLoaded(true);
     setRoles((r ?? []) as Role[]);
 
     const memberIds = profiles
@@ -244,7 +258,7 @@ function AdminCRM() {
   const pageTitle = {
     overview: "Overview",
     crm: "User Management",
-    applications: "Applications",
+    applications: "Membership",
     cops: "CoP Health",
     content: { posts: "Posts", rfcs: "RFC proposals", polls: "Polls" }[contentSection],
     programs: {
@@ -258,7 +272,13 @@ function AdminCRM() {
     analytics: "Analytics",
   }[tab];
   const pageDescription =
-    tab === "overview" ? "Key metrics at a glance" : "Manage Member registrations and approvals";
+    tab === "overview"
+      ? "Key metrics at a glance"
+      : tab === "content" && contentSection === "posts"
+        ? "Manage and moderate community posts"
+        : tab === "programs" && programSection === "deals"
+          ? "Manage and track deal opportunities"
+          : "Manage Member registrations and approvals";
 
   if (!isStaff)
     return <div className="p-10 text-center text-muted-foreground">Admin access required.</div>;
@@ -275,7 +295,7 @@ function AdminCRM() {
       </header>
 
       <div className="flex flex-1 min-h-0">
-        {tab === "overview" && <OverviewTab />}
+        {tab === "overview" && <OverviewTab members={members} membersLoaded={membersLoaded} />}
         {tab === "crm" && (
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="mx-6 mt-3 grid gap-3 sm:grid-cols-2 lg:mx-10 lg:grid-cols-4">
@@ -435,7 +455,7 @@ function AdminCRM() {
         {tab === "cops" && <CopHealthTab members={members} />}
         {tab === "content" && <ContentTab actor={user!.id} section={contentSection} />}
         {tab === "programs" && <ProgramsTab section={programSection} />}
-        {tab === "recognition" && <RecognitionTab actor={user!.id} members={members} />}
+        {tab === "recognition" && <RecognitionTab members={members} />}
         {tab === "audit" && <AuditLog />}
         {tab === "analytics" && <AnalyticsTab members={members} />}
       </div>
@@ -567,7 +587,7 @@ function findOverviewPreset(from: Date, to: Date, today: Date): OverviewPreset {
   return "custom";
 }
 
-function OverviewTab() {
+function OverviewTab({ members, membersLoaded }: { members: Profile[]; membersLoaded: boolean }) {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = startOfDay(new Date());
@@ -591,6 +611,63 @@ function OverviewTab() {
     data?: OverviewData;
     error?: string;
   } | null>(null);
+  const [recentActivity, setRecentActivity] = useState<OverviewActivityItem[]>([]);
+  const [recentActivityLoading, setRecentActivityLoading] = useState(true);
+  const [recentActivityError, setRecentActivityError] = useState<string>();
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadRecentActivity = async () => {
+      try {
+        const { data, error } = await supabase
+          .from("admin_audit_log")
+          .select("id, actor_id, action, target_type, target_id, created_at")
+          .order("created_at", { ascending: false })
+          .limit(20);
+        if (error) throw new Error(error.message);
+
+        const rows = data ?? [];
+        const profileIds = Array.from(
+          new Set(rows.flatMap((row) => [row.actor_id, ...(row.target_id ? [row.target_id] : [])])),
+        );
+        const profileNames = new Map<string, string>();
+        if (profileIds.length) {
+          const { data: profiles, error: profileError } = await supabase.rpc("admin_get_profiles", {
+            _ids: profileIds,
+          });
+          if (profileError) throw new Error(profileError.message);
+          (profiles ?? []).forEach((profile) => profileNames.set(profile.id, profile.full_name));
+        }
+
+        const items = rows.map((row) => ({
+          id: row.id,
+          actor: profileNames.get(row.actor_id) ?? row.actor_id.slice(0, 8),
+          action: row.action.replace(/[._]/g, " "),
+          target: row.target_id
+            ? (profileNames.get(row.target_id) ??
+              `${row.target_type} · ${row.target_id.slice(0, 8)}`)
+            : row.target_type,
+          createdAt: row.created_at,
+        }));
+        if (!cancelled) {
+          setRecentActivity(items);
+          setRecentActivityError(undefined);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : "Unexpected error";
+        console.error("[admin:overview] failed to load recent activity", error);
+        setRecentActivityError(message);
+      } finally {
+        if (!cancelled) setRecentActivityLoading(false);
+      }
+    };
+
+    void loadRecentActivity();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const updateSearch = useCallback(
     (
@@ -694,6 +771,17 @@ function OverviewTab() {
   const metrics = currentRequest?.data;
   const requestError = currentRequest?.error;
   const loading = !requestKey || !currentRequest;
+  const membershipTierData = useMemo(
+    () =>
+      Object.entries(TIER_LABELS).map(([tier, label]) => ({
+        label,
+        count: members.reduce(
+          (total, member) => total + Number(member.membership_tier === tier),
+          0,
+        ),
+      })),
+    [members],
+  );
 
   const applyDatePreset = (value: string) => {
     const preset = OVERVIEW_DATE_PRESETS.find((option) => option.value === value);
@@ -889,6 +977,11 @@ function OverviewTab() {
       <OverviewCharts
         revenueSeries={metrics?.revenueSeries}
         signupSeries={metrics?.signupSeries}
+        membershipTiers={membershipTierData}
+        membershipLoading={!membersLoaded}
+        recentActivity={recentActivity}
+        recentActivityLoading={recentActivityLoading}
+        recentActivityError={recentActivityError}
         granularity={metrics?.granularity ?? "daily"}
         compare={compareMode === "previous"}
         loading={loading}
@@ -1045,11 +1138,80 @@ function MetricCard({
     </div>
   );
 }
+
+type AdminTableFilterOption = { value: string; label: string };
+type AdminTableFilter = {
+  key: string;
+  label: string;
+  value: string;
+  options: AdminTableFilterOption[];
+  onChange: (value: string) => void;
+};
+
+function AdminTableFilters({
+  search,
+  searchPlaceholder,
+  onSearchChange,
+  filters,
+  onClear,
+}: {
+  search: string;
+  searchPlaceholder: string;
+  onSearchChange: (value: string) => void;
+  filters: AdminTableFilter[];
+  onClear: () => void;
+}) {
+  const hasActiveFilters =
+    search.trim().length > 0 || filters.some((filter) => filter.value !== "all");
+
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
+      <div className="relative min-w-[220px] flex-[1.5]">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <input
+          value={search}
+          onChange={(event) => onSearchChange(event.target.value)}
+          placeholder={searchPlaceholder}
+          aria-label={searchPlaceholder}
+          className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
+        />
+      </div>
+      {filters.map((filter) => (
+        <CustomSelect
+          key={filter.key}
+          value={filter.value}
+          onValueChange={filter.onChange}
+          aria-label={`Filter by ${filter.label.toLowerCase()}`}
+          className="h-9 min-w-[140px] flex-1 rounded-md border bg-background px-2 text-sm text-foreground"
+        >
+          {filter.options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </CustomSelect>
+      ))}
+      {hasActiveFilters && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="h-9 rounded-md border px-3 text-sm font-medium text-muted-foreground hover:text-foreground"
+        >
+          Clear filters
+        </button>
+      )}
+    </div>
+  );
+}
+
 /* ---------- Audit log ---------- */
 
 function AuditLog() {
   const [rows, setRows] = useState<any[]>([]);
   const [actors, setActors] = useState<Record<string, any>>({});
+  const [search, setSearch] = useState("");
+  const [actionFilter, setActionFilter] = useState("all");
+  const [targetTypeFilter, setTargetTypeFilter] = useState("all");
   useEffect(() => {
     (async () => {
       const { data } = await supabase
@@ -1074,8 +1236,65 @@ function AuditLog() {
       }
     })();
   }, []);
+  const actions = Array.from(new Set(rows.map((row) => row.action))).sort();
+  const targetTypes = Array.from(new Set(rows.map((row) => row.target_type))).sort();
+  const filteredRows = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (actionFilter !== "all" && row.action !== actionFilter) return false;
+      if (targetTypeFilter !== "all" && row.target_type !== targetTypeFilter) return false;
+      if (!needle) return true;
+      const targetName = row.target_id
+        ? (actors[row.target_id]?.full_name ?? row.target_id)
+        : row.target_type;
+      return [
+        actors[row.actor_id]?.full_name,
+        row.actor_id,
+        row.action,
+        row.target_type,
+        targetName,
+        JSON.stringify(row.metadata),
+      ].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(needle),
+      );
+    });
+  }, [rows, actors, search, actionFilter, targetTypeFilter]);
   return (
     <div className="flex-1 p-6 lg:p-8">
+      <AdminTableFilters
+        search={search}
+        searchPlaceholder="Search actor, action, target, or details…"
+        onSearchChange={setSearch}
+        filters={[
+          {
+            key: "action",
+            label: "action",
+            value: actionFilter,
+            options: [
+              { value: "all", label: "All actions" },
+              ...actions.map((action) => ({ value: action, label: action })),
+            ],
+            onChange: setActionFilter,
+          },
+          {
+            key: "target-type",
+            label: "target type",
+            value: targetTypeFilter,
+            options: [
+              { value: "all", label: "All target types" },
+              ...targetTypes.map((targetType) => ({ value: targetType, label: targetType })),
+            ],
+            onChange: setTargetTypeFilter,
+          },
+        ]}
+        onClear={() => {
+          setSearch("");
+          setActionFilter("all");
+          setTargetTypeFilter("all");
+        }}
+      />
       <div>
         <table className="w-full table-fixed text-sm">
           <colgroup>
@@ -1095,7 +1314,7 @@ function AuditLog() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {filteredRows.map((r) => (
               <tr key={r.id} className="border-b transition hover:bg-muted/40">
                 <td className="p-3 text-xs text-muted-foreground whitespace-nowrap">
                   {formatDistanceToNow(new Date(r.created_at), { addSuffix: true })}
@@ -1117,10 +1336,10 @@ function AuditLog() {
                 </td>
               </tr>
             ))}
-            {rows.length === 0 && (
+            {filteredRows.length === 0 && (
               <tr>
                 <td colSpan={5} className="p-10 text-center text-sm text-muted-foreground">
-                  No audit entries yet.
+                  {rows.length ? "No audit entries match these filters." : "No audit entries yet."}
                 </td>
               </tr>
             )}
@@ -1860,7 +2079,6 @@ function CopHealthTab({ members }: { members: Profile[] }) {
   const fresh = members.filter(
     (m) => Date.now() - new Date(m.joined_at).getTime() < 14 * 86400_000,
   ).length;
-
   return (
     <div className="flex-1 p-6 lg:p-8">
       <p className="mb-5 text-xs text-muted-foreground">
@@ -1873,9 +2091,18 @@ function CopHealthTab({ members }: { members: Profile[] }) {
         <MetricCard label="New (last 14d)" value={fresh} tone="text-blue-700" />
       </div>
 
-      <div>
-        <table className="w-full table-fixed text-sm">
-          <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+      <div className="overflow-x-auto">
+        <table className="min-w-[900px] w-full table-fixed text-sm">
+          <colgroup>
+            <col style={{ width: "32%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "17%" }} />
+            <col style={{ width: "8%" }} />
+            <col style={{ width: "10%" }} />
+          </colgroup>
+          <thead className="border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
             <tr>
               <th className="p-3">CoP</th>
               <th className="p-3">Members</th>
@@ -1910,6 +2137,13 @@ function CopHealthTab({ members }: { members: Profile[] }) {
                 </td>
               </tr>
             ))}
+            {stats.length === 0 && (
+              <tr>
+                <td colSpan={7} className="p-10 text-center text-sm text-muted-foreground">
+                  No CoPs found.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -1919,62 +2153,130 @@ function CopHealthTab({ members }: { members: Profile[] }) {
 
 /* ---------- Content moderation ---------- */
 
+const POSTS_PAGE_SIZE = 10;
+
+function formatCompactPostAge(createdAt: string) {
+  const distance = formatDistanceToNowStrict(new Date(createdAt));
+  if (distance === "less than a minute") return "<1 min ago";
+
+  const shortDistance = distance
+    .replace(/\bseconds?\b/, "sec")
+    .replace(/\bminutes?\b/, "min")
+    .replace(/\bhours?\b/, "h")
+    .replace(/\bdays?\b/, "d")
+    .replace(/\bmonths?\b/, "mo")
+    .replace(/\byears?\b/, "y");
+  return `${shortDistance} ago`;
+}
+
 function ContentTab({ actor, section }: { actor: string; section: "posts" | "rfcs" | "polls" }) {
   const [posts, setPosts] = useState<any[]>([]);
+  const [postCount, setPostCount] = useState(0);
+  const [postsPage, setPostsPage] = useState(0);
+  const [postsLoading, setPostsLoading] = useState(true);
+  const [postSearch, setPostSearch] = useState("");
+  const [postCopFilter, setPostCopFilter] = useState<"all" | (typeof COPS)[number]["key"]>("all");
+  const [postFeaturedFilter, setPostFeaturedFilter] = useState("all");
   const [rfcs, setRfcs] = useState<any[]>([]);
   const [polls, setPolls] = useState<any[]>([]);
   const [authors, setAuthors] = useState<Record<string, any>>({});
   const [editPost, setEditPost] = useState<any | null>(null);
   const [editRfc, setEditRfc] = useState<any | null>(null);
+  const [postToDelete, setPostToDelete] = useState<any | null>(null);
+  const [deletingPost, setDeletingPost] = useState(false);
 
-  const load = async () => {
-    const [{ data: p }, { data: r }, { data: po }] = await Promise.all([
-      supabase
+  const load = useCallback(async () => {
+    setPostsLoading(true);
+    try {
+      let postsQuery = supabase
         .from("community_posts")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(50),
-      supabase.from("rfcs").select("*").order("created_at", { ascending: false }).limit(50),
-      supabase.from("polls").select("*").order("created_at", { ascending: false }).limit(50),
-    ]);
-    setPosts(p ?? []);
-    setRfcs(r ?? []);
-    setPolls(po ?? []);
-    const ids = Array.from(
-      new Set(
-        [
-          ...(p ?? []).map((x: any) => x.author_id),
-          ...(r ?? []).map((x: any) => x.author_id),
-          ...(po ?? []).map((x: any) => x.created_by),
-        ].filter(Boolean),
-      ),
-    );
-    if (ids.length) {
-      const { data: prof } = await supabase.rpc("admin_get_profiles", { _ids: ids });
-      const map: any = {};
-      (prof ?? []).forEach((x: any) => {
-        map[x.id] = x;
-      });
-      setAuthors(map);
+        .select("*", { count: "exact" })
+        .order("created_at", { ascending: false });
+      if (postSearch.trim()) postsQuery = postsQuery.ilike("title", `%${postSearch.trim()}%`);
+      if (postCopFilter !== "all") {
+        postsQuery = postsQuery.eq("community_of_practice", postCopFilter);
+      }
+      if (postFeaturedFilter !== "all") {
+        postsQuery = postsQuery.eq("is_pinned", postFeaturedFilter === "pinned");
+      }
+
+      const [postResult, rfcResult, pollResult] = await Promise.all([
+        postsQuery.range(postsPage * POSTS_PAGE_SIZE, (postsPage + 1) * POSTS_PAGE_SIZE - 1),
+        supabase.from("rfcs").select("*").order("created_at", { ascending: false }).limit(50),
+        supabase.from("polls").select("*").order("created_at", { ascending: false }).limit(50),
+      ]);
+      if (postResult.error) throw new Error(postResult.error.message);
+      if (rfcResult.error) throw new Error(rfcResult.error.message);
+      if (pollResult.error) throw new Error(pollResult.error.message);
+
+      const p = postResult.data ?? [];
+      const r = rfcResult.data ?? [];
+      const po = pollResult.data ?? [];
+      setPosts(p);
+      setPostCount(postResult.count ?? 0);
+      setRfcs(r);
+      setPolls(po);
+
+      const ids = Array.from(
+        new Set(
+          [
+            ...p.map((x: any) => x.author_id),
+            ...r.map((x: any) => x.author_id),
+            ...po.map((x: any) => x.created_by),
+          ].filter(Boolean),
+        ),
+      );
+      if (ids.length) {
+        const { data: prof, error } = await supabase.rpc("admin_get_profiles", { _ids: ids });
+        if (error) throw new Error(error.message);
+        const map: any = {};
+        (prof ?? []).forEach((x: any) => {
+          map[x.id] = x;
+        });
+        setAuthors(map);
+      } else {
+        setAuthors({});
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not load content.");
+    } finally {
+      setPostsLoading(false);
     }
-  };
+  }, [postsPage, postSearch, postCopFilter, postFeaturedFilter]);
+
   useEffect(() => {
-    load();
-  }, []);
+    void load();
+  }, [load]);
 
   const removePost = async (p: any) => {
-    if (!confirm(`Delete post "${p.title}"?`)) return;
-    const { error } = await supabase.from("community_posts").delete().eq("id", p.id);
-    if (error) return toast.error(error.message);
-    await logAudit({
-      actorId: actor,
-      action: "note.delete",
-      targetType: "profile",
-      targetId: p.author_id,
-      metadata: { post_id: p.id, title: p.title },
-    });
-    toast.success("Removed");
-    load();
+    if (!p) return;
+    setDeletingPost(true);
+    try {
+      const { error } = await supabase.from("community_posts").delete().eq("id", p.id);
+      if (error) throw new Error(error.message);
+      await logAudit({
+        actorId: actor,
+        action: "note.delete",
+        targetType: "profile",
+        targetId: p.author_id,
+        metadata: { post_id: p.id, title: p.title },
+      });
+      toast.success("Post deleted");
+      setPostToDelete(null);
+
+      const nextCount = Math.max(0, postCount - 1);
+      setPostCount(nextCount);
+      const lastPage = Math.max(0, Math.ceil(nextCount / POSTS_PAGE_SIZE) - 1);
+      if (postsPage > lastPage) {
+        setPostsPage(lastPage);
+      } else {
+        await load();
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete post.");
+    } finally {
+      setDeletingPost(false);
+    }
   };
   const togglePin = async (p: any) => {
     await supabase.from("community_posts").update({ is_pinned: !p.is_pinned }).eq("id", p.id);
@@ -2012,84 +2314,207 @@ function ContentTab({ actor, section }: { actor: string; section: "posts" | "rfc
     load();
   };
 
+  const postTotalPages = Math.max(1, Math.ceil(postCount / POSTS_PAGE_SIZE));
+  const firstPostNumber = postCount === 0 ? 0 : postsPage * POSTS_PAGE_SIZE + 1;
+  const lastPostNumber = Math.min((postsPage + 1) * POSTS_PAGE_SIZE, postCount);
+
   return (
-    <div className="flex-1 overflow-auto p-6 space-y-8">
+    <div className="flex-1 space-y-8 px-6 py-6 lg:px-10">
       {section === "posts" && (
         <>
           <section>
             <h2 className="mb-3 font-display text-xl inline-flex items-center gap-2">
-              <MessageSquare className="h-5 w-5" /> Recent posts ({posts.length})
+              <MessageSquare className="h-5 w-5" /> Posts ({postCount})
             </h2>
-            <div className="overflow-hidden rounded-xl border bg-card">
-              <table className="w-full text-sm">
-                <thead className="border-b bg-muted/40 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
-                  <tr>
-                    <th className="p-3">Title</th>
-                    <th className="p-3">Author</th>
-                    <th className="p-3">CoP</th>
-                    <th className="p-3">Engagement</th>
-                    <th className="p-3">When</th>
-                    <th className="p-3"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {posts.map((p) => (
-                    <tr key={p.id} className="border-b last:border-0">
-                      <td className="p-3">
-                        <div className="font-medium">
-                          {p.is_pinned && "📌 "}
-                          {p.title}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground line-clamp-1">
-                          {p.content}
-                        </div>
-                      </td>
-                      <td className="p-3 text-xs">{authors[p.author_id]?.full_name ?? "—"}</td>
-                      <td className="p-3 text-xs">
-                        {COPS.find((c) => c.key === p.community_of_practice)?.name ??
-                          p.community_of_practice}
-                      </td>
-                      <td className="p-3 text-xs">
-                        ❤ {p.likes_count} · 💬 {p.comments_count}
-                      </td>
-                      <td className="p-3 text-xs text-muted-foreground">
-                        {formatDistanceToNow(new Date(p.created_at), { addSuffix: true })}
-                      </td>
-                      <td className="p-3 text-right">
-                        <div className="flex justify-end gap-1">
-                          <button
-                            onClick={() => togglePin(p)}
-                            className="rounded p-1 hover:bg-muted"
-                            title="Pin"
-                          >
-                            <Pin className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => setEditPost(p)}
-                            className="rounded p-1 hover:bg-muted"
-                            title="Edit"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => removePost(p)}
-                            className="rounded p-1 text-destructive hover:bg-destructive/10"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {posts.length === 0 && (
+            <AdminTableFilters
+              search={postSearch}
+              searchPlaceholder="Search post title…"
+              onSearchChange={(value) => {
+                setPostSearch(value);
+                setPostsPage(0);
+              }}
+              filters={[
+                {
+                  key: "cop",
+                  label: "CoP",
+                  value: postCopFilter,
+                  options: [
+                    { value: "all", label: "All CoPs" },
+                    ...COPS.map((cop) => ({ value: cop.key, label: cop.name })),
+                  ],
+                  onChange: (value) => {
+                    if (value === "all") {
+                      setPostCopFilter("all");
+                    } else {
+                      const cop = COPS.find((option) => option.key === value);
+                      if (cop) setPostCopFilter(cop.key);
+                    }
+                    setPostsPage(0);
+                  },
+                },
+                {
+                  key: "featured",
+                  label: "pin status",
+                  value: postFeaturedFilter,
+                  options: [
+                    { value: "all", label: "All posts" },
+                    { value: "pinned", label: "Pinned" },
+                    { value: "unpinned", label: "Not pinned" },
+                  ],
+                  onChange: (value) => {
+                    setPostFeaturedFilter(value);
+                    setPostsPage(0);
+                  },
+                },
+              ]}
+              onClear={() => {
+                setPostSearch("");
+                setPostCopFilter("all");
+                setPostFeaturedFilter("all");
+                setPostsPage(0);
+              }}
+            />
+            <div>
+              <TooltipProvider delayDuration={250}>
+                <table className="w-full table-fixed text-sm">
+                  <colgroup>
+                    <col style={{ width: "32%" }} />
+                    <col style={{ width: "16%" }} />
+                    <col style={{ width: "18%" }} />
+                    <col style={{ width: "13%" }} />
+                    <col style={{ width: "11%" }} />
+                    <col style={{ width: "10%" }} />
+                  </colgroup>
+                  <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
                     <tr>
-                      <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
-                        No posts yet.
-                      </td>
+                      <th className="p-3">Title</th>
+                      <th className="p-3">Author</th>
+                      <th className="p-3">CoP</th>
+                      <th className="p-3">Engagement</th>
+                      <th className="whitespace-nowrap p-3">When</th>
+                      <th className="p-3"></th>
                     </tr>
+                  </thead>
+                  <tbody>
+                    {posts.map((p) => (
+                      <tr key={p.id} className="border-b transition hover:bg-muted/40">
+                        <td className="p-3">
+                          <div className="font-medium">
+                            {p.is_pinned && "📌 "}
+                            {p.title}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground line-clamp-1">
+                            {p.content}
+                          </div>
+                        </td>
+                        <td className="p-3 text-xs">{authors[p.author_id]?.full_name ?? "—"}</td>
+                        <td className="p-3 text-xs">
+                          {COPS.find((c) => c.key === p.community_of_practice)?.name ??
+                            p.community_of_practice}
+                        </td>
+                        <td className="p-3 text-xs">
+                          ❤ {p.likes_count} · 💬 {p.comments_count}
+                        </td>
+                        <td className="whitespace-nowrap p-3 text-xs text-muted-foreground">
+                          <time
+                            dateTime={p.created_at}
+                            title={format(new Date(p.created_at), "PPpp")}
+                          >
+                            {formatCompactPostAge(p.created_at)}
+                          </time>
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex justify-end gap-1">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  aria-label={p.is_pinned ? "Unpin post" : "Pin post"}
+                                  onClick={() => togglePin(p)}
+                                  className="rounded p-1 hover:bg-muted"
+                                >
+                                  <Pin className="h-3.5 w-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>{p.is_pinned ? "Unpin" : "Pin"}</TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  aria-label="Edit post"
+                                  onClick={() => setEditPost(p)}
+                                  className="rounded p-1 hover:bg-muted"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Edit</TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  aria-label="Delete post"
+                                  onClick={() => setPostToDelete(p)}
+                                  className="rounded p-1 text-destructive hover:bg-destructive/10"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Delete</TooltipContent>
+                            </Tooltip>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {postsLoading && (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
+                          Loading posts…
+                        </td>
+                      </tr>
+                    )}
+                    {!postsLoading && posts.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
+                          No posts yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </TooltipProvider>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-y bg-card px-4 py-2">
+                <p className="text-xs text-muted-foreground">
+                  Showing {firstPostNumber}–{lastPostNumber} of {postCount}
+                </p>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    Page {postsPage + 1} of {postTotalPages}
+                  </span>
+                  {postsPage > 0 && !postsLoading && (
+                    <button
+                      type="button"
+                      aria-label="Previous posts page"
+                      onClick={() => setPostsPage((page) => Math.max(0, page - 1))}
+                      className="rounded-md border px-2.5 py-1 text-xs"
+                    >
+                      Previous
+                    </button>
                   )}
-                </tbody>
-              </table>
+                  {postsPage + 1 < postTotalPages && !postsLoading && (
+                    <button
+                      type="button"
+                      aria-label="Next posts page"
+                      onClick={() => setPostsPage((page) => page + 1)}
+                      className="rounded-md border px-2.5 py-1 text-xs"
+                    >
+                      Next
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </section>
 
@@ -2112,6 +2537,35 @@ function ContentTab({ actor, section }: { actor: string; section: "posts" | "rfc
               load();
             }}
           />
+          <AlertDialog
+            open={!!postToDelete}
+            onOpenChange={(open) => {
+              if (!open && !deletingPost) setPostToDelete(null);
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete this post?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  This will permanently delete “{postToDelete?.title}”. This action cannot be
+                  undone.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={deletingPost}>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={deletingPost}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void removePost(postToDelete);
+                  }}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  {deletingPost ? "Deleting…" : "Delete post"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </>
       )}
       {section === "rfcs" && (
@@ -2244,9 +2698,21 @@ function ContentTab({ actor, section }: { actor: string; section: "posts" | "rfc
 
 function ProgramsTab({ section }: { section: "events" | "mentorship" | "resources" | "deals" }) {
   const [events, setEvents] = useState<any[]>([]);
+  const [eventSearch, setEventSearch] = useState("");
+  const [eventTypeFilter, setEventTypeFilter] = useState("all");
+  const [eventStatusFilter, setEventStatusFilter] = useState("all");
+  const [eventFeaturedFilter, setEventFeaturedFilter] = useState("all");
   const [bookings, setBookings] = useState<any[]>([]);
   const [resources, setResources] = useState<any[]>([]);
+  const [resourceSearch, setResourceSearch] = useState("");
+  const [resourceTypeFilter, setResourceTypeFilter] = useState("all");
+  const [resourceTierFilter, setResourceTierFilter] = useState("all");
+  const [resourceFeaturedFilter, setResourceFeaturedFilter] = useState("all");
   const [deals, setDeals] = useState<any[]>([]);
+  const [dealSearch, setDealSearch] = useState("");
+  const [dealTypeFilter, setDealTypeFilter] = useState("all");
+  const [dealStatusFilter, setDealStatusFilter] = useState("all");
+  const [dealTierFilter, setDealTierFilter] = useState("all");
   const [editEvent, setEditEvent] = useState<any | null>(null);
   const [editResource, setEditResource] = useState<any | null>(null);
   const [editDeal, setEditDeal] = useState<any | null>(null);
@@ -2289,6 +2755,65 @@ function ProgramsTab({ section }: { section: "events" | "mentorship" | "resource
     setCreateResourceOpen(false);
   }, [section]);
 
+  const eventTypes = Array.from(
+    new Set(events.map((event) => event.event_type).filter(Boolean)),
+  ).sort();
+  const filteredEvents = events.filter((event) => {
+    if (eventTypeFilter !== "all" && event.event_type !== eventTypeFilter) return false;
+    if (eventStatusFilter !== "all" && event.status !== eventStatusFilter) return false;
+    if (
+      eventFeaturedFilter !== "all" &&
+      event.is_featured !== (eventFeaturedFilter === "featured")
+    ) {
+      return false;
+    }
+    const needle = eventSearch.trim().toLowerCase();
+    return (
+      !needle ||
+      [
+        event.title,
+        ...formatEventSchedule(event.schedule, event.start_date, event.end_date),
+        event.event_type,
+        event.status,
+      ].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(needle),
+      )
+    );
+  });
+  const resourceTypes = Array.from(
+    new Set(resources.map((resource) => resource.resource_type).filter(Boolean)),
+  ).sort();
+  const filteredResources = resources.filter((resource) => {
+    if (resourceTypeFilter !== "all" && resource.resource_type !== resourceTypeFilter) return false;
+    if (resourceTierFilter !== "all" && resource.min_tier_required !== resourceTierFilter) {
+      return false;
+    }
+    if (
+      resourceFeaturedFilter !== "all" &&
+      resource.is_featured !== (resourceFeaturedFilter === "featured")
+    ) {
+      return false;
+    }
+    return resource.title.toLowerCase().includes(resourceSearch.trim().toLowerCase());
+  });
+  const dealTypes = Array.from(new Set(deals.map((deal) => deal.deal_type).filter(Boolean))).sort();
+  const filteredDeals = deals.filter((deal) => {
+    if (dealTypeFilter !== "all" && deal.deal_type !== dealTypeFilter) return false;
+    if (dealStatusFilter !== "all" && deal.status !== dealStatusFilter) return false;
+    if (dealTierFilter !== "all" && deal.min_tier_required !== dealTierFilter) return false;
+    const needle = dealSearch.trim().toLowerCase();
+    return (
+      !needle ||
+      [deal.title, deal.enterprise_name, deal.deal_type].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(needle),
+      )
+    );
+  });
+
   const del = async (table: string, id: string, label: string) => {
     if (!confirm(`Delete ${label}?`)) return;
     const { error } = await supabase
@@ -2309,61 +2834,168 @@ function ProgramsTab({ section }: { section: "events" | "mentorship" | "resource
   };
 
   return (
-    <div className="flex-1 overflow-auto p-6 space-y-6">
+    <div className="flex-1 space-y-6 px-6 py-6 lg:px-10">
       {section === "events" && (
-        <section className="rounded-xl border bg-card p-5">
-          <h3 className="mb-3 font-display text-lg inline-flex items-center gap-2">
-            <Calendar className="h-4 w-4" /> Events{" "}
-            <span className="text-xs text-muted-foreground">({events.length})</span>
-          </h3>
-          <div className="space-y-2">
-            {events.map((e) => (
-              <div
-                key={e.id}
-                className="flex items-center gap-3 border-b py-2 last:border-0 text-sm"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">
-                    {e.is_featured && "⭐ "}
-                    {e.title}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {formatEventSchedule(e.schedule, e.start_date, e.end_date).join(" · ")} ·{" "}
-                    {e.event_type} · {e.status}
-                  </div>
-                </div>
-                <button
-                  onClick={() => toggleField("events", e.id, "is_featured", !e.is_featured)}
-                  title="Feature"
-                  className="rounded p-1 hover:bg-muted"
-                >
-                  <Star className={`h-3.5 w-3.5 ${e.is_featured ? "fill-gold text-gold" : ""}`} />
-                </button>
-                <CustomSelect
-                  value={e.status}
-                  onValueChange={(value) => toggleField("events", e.id, "status", value)}
-                  className="h-7 rounded border bg-background px-2 text-xs"
-                >
-                  <option value="draft">draft</option>
-                  <option value="published">published</option>
-                  <option value="cancelled">cancelled</option>
-                  <option value="completed">completed</option>
-                </CustomSelect>
-                <button onClick={() => setEditEvent(e)} className="rounded p-1 hover:bg-muted">
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => del("events", e.id, e.title)}
-                  className="rounded p-1 text-destructive hover:bg-destructive/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-            {events.length === 0 && (
-              <div className="text-center text-xs text-muted-foreground py-4">No events.</div>
-            )}
-          </div>
+        <section>
+          <h2 className="mb-3 font-display text-xl inline-flex items-center gap-2">
+            <Calendar className="h-5 w-5" /> Events ({filteredEvents.length})
+          </h2>
+          <AdminTableFilters
+            search={eventSearch}
+            searchPlaceholder="Search event title, location…"
+            onSearchChange={setEventSearch}
+            filters={[
+              {
+                key: "event-type",
+                label: "event type",
+                value: eventTypeFilter,
+                options: [
+                  { value: "all", label: "All event types" },
+                  ...eventTypes.map((eventType) => ({
+                    value: eventType,
+                    label: eventType,
+                  })),
+                ],
+                onChange: setEventTypeFilter,
+              },
+              {
+                key: "event-status",
+                label: "status",
+                value: eventStatusFilter,
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "draft", label: "Draft" },
+                  { value: "published", label: "Published" },
+                  { value: "cancelled", label: "Cancelled" },
+                  { value: "completed", label: "Completed" },
+                ],
+                onChange: setEventStatusFilter,
+              },
+              {
+                key: "event-featured",
+                label: "featured status",
+                value: eventFeaturedFilter,
+                options: [
+                  { value: "all", label: "All events" },
+                  { value: "featured", label: "Featured" },
+                  { value: "not-featured", label: "Not featured" },
+                ],
+                onChange: setEventFeaturedFilter,
+              },
+            ]}
+            onClear={() => {
+              setEventSearch("");
+              setEventTypeFilter("all");
+              setEventStatusFilter("all");
+              setEventFeaturedFilter("all");
+            }}
+          />
+          <TooltipProvider delayDuration={250}>
+            <table className="w-full table-fixed text-sm">
+              <colgroup>
+                <col style={{ width: "30%" }} />
+                <col style={{ width: "24%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "10%" }} />
+              </colgroup>
+              <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="p-3">Title</th>
+                  <th className="p-3">Schedule</th>
+                  <th className="p-3">Type</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Featured</th>
+                  <th className="p-3"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEvents.map((event) => (
+                  <tr key={event.id} className="border-b transition hover:bg-muted/40">
+                    <td className="p-3 font-medium">{event.title}</td>
+                    <td className="p-3 text-xs text-muted-foreground">
+                      {formatEventSchedule(event.schedule, event.start_date, event.end_date).join(
+                        " · ",
+                      )}
+                    </td>
+                    <td className="p-3 text-xs">{event.event_type}</td>
+                    <td className="p-3">
+                      <CustomSelect
+                        value={event.status}
+                        onValueChange={(value) => toggleField("events", event.id, "status", value)}
+                        aria-label={`Set status for ${event.title}`}
+                        className="h-7 w-full rounded border bg-background px-2 text-xs"
+                      >
+                        <option value="draft">draft</option>
+                        <option value="published">published</option>
+                        <option value="cancelled">cancelled</option>
+                        <option value="completed">completed</option>
+                      </CustomSelect>
+                    </td>
+                    <td className="p-3 text-center">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={event.is_featured ? "Unfeature event" : "Feature event"}
+                            onClick={() =>
+                              toggleField("events", event.id, "is_featured", !event.is_featured)
+                            }
+                            className="rounded p-1 hover:bg-muted"
+                          >
+                            <Star
+                              className={`mx-auto h-3.5 w-3.5 ${event.is_featured ? "fill-gold text-gold" : ""}`}
+                            />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {event.is_featured ? "Unfeature" : "Feature"}
+                        </TooltipContent>
+                      </Tooltip>
+                    </td>
+                    <td className="p-3 text-right">
+                      <div className="flex justify-end gap-1">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${event.title}`}
+                              onClick={() => setEditEvent(event)}
+                              className="rounded p-1 hover:bg-muted"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Edit</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${event.title}`}
+                              onClick={() => del("events", event.id, event.title)}
+                              className="rounded p-1 text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Delete</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredEvents.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
+                      {events.length === 0 ? "No events." : "No events match these filters."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </TooltipProvider>
         </section>
       )}
 
@@ -2414,54 +3046,165 @@ function ProgramsTab({ section }: { section: "events" | "mentorship" | "resource
       )}
 
       {section === "resources" && (
-        <section className="rounded-xl border bg-card p-5">
+        <section>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <h3 className="font-display text-lg inline-flex items-center gap-2">
-              <BookOpen className="h-4 w-4" /> Knowledge resources{" "}
-              <span className="text-xs text-muted-foreground">({resources.length})</span>
-            </h3>
+            <h2 className="font-display text-xl inline-flex items-center gap-2">
+              <BookOpen className="h-5 w-5" /> Knowledge resources ({filteredResources.length})
+            </h2>
             <Button size="sm" onClick={() => setCreateResourceOpen(true)}>
               <Plus aria-hidden="true" /> Add publication
             </Button>
           </div>
-          <div className="space-y-2">
-            {resources.map((r) => (
-              <div
-                key={r.id}
-                className="flex items-center gap-3 border-b py-2 last:border-0 text-sm"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">
-                    {r.is_featured && "⭐ "}
-                    {r.title}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {r.resource_type} · ⬇ {r.downloads_count} · min tier {r.min_tier_required}
-                  </div>
-                </div>
-                <button
-                  onClick={() =>
-                    toggleField("knowledge_resources", r.id, "is_featured", !r.is_featured)
-                  }
-                  className="rounded p-1 hover:bg-muted"
-                >
-                  <Star className={`h-3.5 w-3.5 ${r.is_featured ? "fill-gold text-gold" : ""}`} />
-                </button>
-                <button onClick={() => setEditResource(r)} className="rounded p-1 hover:bg-muted">
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => del("knowledge_resources", r.id, r.title)}
-                  className="rounded p-1 text-destructive hover:bg-destructive/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-            {resources.length === 0 && (
-              <div className="text-center text-xs text-muted-foreground py-4">No resources.</div>
-            )}
-          </div>
+          <AdminTableFilters
+            search={resourceSearch}
+            searchPlaceholder="Search resource title…"
+            onSearchChange={setResourceSearch}
+            filters={[
+              {
+                key: "resource-type",
+                label: "resource type",
+                value: resourceTypeFilter,
+                options: [
+                  { value: "all", label: "All resource types" },
+                  ...resourceTypes.map((resourceType) => ({
+                    value: resourceType,
+                    label: resourceType,
+                  })),
+                ],
+                onChange: setResourceTypeFilter,
+              },
+              {
+                key: "minimum-tier",
+                label: "minimum tier",
+                value: resourceTierFilter,
+                options: [
+                  { value: "all", label: "All minimum tiers" },
+                  ...Object.entries(TIER_LABELS).map(([value, label]) => ({ value, label })),
+                ],
+                onChange: setResourceTierFilter,
+              },
+              {
+                key: "resource-featured",
+                label: "featured status",
+                value: resourceFeaturedFilter,
+                options: [
+                  { value: "all", label: "All resources" },
+                  { value: "featured", label: "Featured" },
+                  { value: "not-featured", label: "Not featured" },
+                ],
+                onChange: setResourceFeaturedFilter,
+              },
+            ]}
+            onClear={() => {
+              setResourceSearch("");
+              setResourceTypeFilter("all");
+              setResourceTierFilter("all");
+              setResourceFeaturedFilter("all");
+            }}
+          />
+          <TooltipProvider delayDuration={250}>
+            <table className="w-full table-fixed text-sm">
+              <colgroup>
+                <col style={{ width: "38%" }} />
+                <col style={{ width: "15%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "18%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "9%" }} />
+              </colgroup>
+              <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="p-3">Title</th>
+                  <th className="p-3">Type</th>
+                  <th className="p-3">Downloads</th>
+                  <th className="p-3">Minimum tier</th>
+                  <th className="p-3">Featured</th>
+                  <th className="p-3"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredResources.map((resource) => (
+                  <tr key={resource.id} className="border-b transition hover:bg-muted/40">
+                    <td className="p-3 font-medium">{resource.title}</td>
+                    <td className="p-3 text-xs">{resource.resource_type}</td>
+                    <td className="p-3 text-xs">{resource.downloads_count}</td>
+                    <td className="p-3 text-xs">
+                      {TIER_LABELS[resource.min_tier_required] ?? resource.min_tier_required}
+                    </td>
+                    <td className="p-3 text-center">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={
+                              resource.is_featured ? "Unfeature resource" : "Feature resource"
+                            }
+                            onClick={() =>
+                              toggleField(
+                                "knowledge_resources",
+                                resource.id,
+                                "is_featured",
+                                !resource.is_featured,
+                              )
+                            }
+                            className="rounded p-1 hover:bg-muted"
+                          >
+                            <Star
+                              className={`mx-auto h-3.5 w-3.5 ${resource.is_featured ? "fill-gold text-gold" : ""}`}
+                            />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {resource.is_featured ? "Unfeature" : "Feature"}
+                        </TooltipContent>
+                      </Tooltip>
+                    </td>
+                    <td className="p-3 text-right">
+                      <div className="flex justify-end gap-1">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${resource.title}`}
+                              onClick={() => setEditResource(resource)}
+                              className="rounded p-1 hover:bg-muted"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Edit</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${resource.title}`}
+                              onClick={() =>
+                                del("knowledge_resources", resource.id, resource.title)
+                              }
+                              className="rounded p-1 text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Delete</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredResources.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
+                      {resources.length === 0
+                        ? "No resources."
+                        : "No resources match these filters."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </TooltipProvider>
         </section>
       )}
 
@@ -2474,52 +3217,142 @@ function ProgramsTab({ section }: { section: "events" | "mentorship" | "resource
       )}
 
       {section === "deals" && (
-        <section className="rounded-xl border bg-card p-5">
-          <h3 className="mb-3 font-display text-lg inline-flex items-center gap-2">
-            <Briefcase className="h-4 w-4" /> Deal opportunities{" "}
-            <span className="text-xs text-muted-foreground">({deals.length})</span>
-          </h3>
-          <div className="space-y-2">
-            {deals.map((d) => (
-              <div
-                key={d.id}
-                className="flex items-center gap-3 border-b py-2 last:border-0 text-sm"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">
-                    {d.title} <span className="text-muted-foreground">· {d.enterprise_name}</span>
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {d.deal_type} · min tier {d.min_tier_required}
-                  </div>
-                </div>
-                <CustomSelect
-                  value={d.status}
-                  onValueChange={(value) =>
-                    toggleField("deal_opportunities", d.id, "status", value)
-                  }
-                  className="h-7 rounded border bg-background px-2 text-xs"
-                >
-                  <option value="draft">draft</option>
-                  <option value="open">open</option>
-                  <option value="matched">matched</option>
-                  <option value="closed">closed</option>
-                </CustomSelect>
-                <button onClick={() => setEditDeal(d)} className="rounded p-1 hover:bg-muted">
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => del("deal_opportunities", d.id, d.title)}
-                  className="rounded p-1 text-destructive hover:bg-destructive/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-            {deals.length === 0 && (
-              <div className="text-center text-xs text-muted-foreground py-4">No deals.</div>
-            )}
-          </div>
+        <section>
+          <h2 className="mb-3 font-display text-xl inline-flex items-center gap-2">
+            <Briefcase className="h-5 w-5" /> Deal opportunities ({filteredDeals.length})
+          </h2>
+          <AdminTableFilters
+            search={dealSearch}
+            searchPlaceholder="Search deal or enterprise…"
+            onSearchChange={setDealSearch}
+            filters={[
+              {
+                key: "deal-type",
+                label: "deal type",
+                value: dealTypeFilter,
+                options: [
+                  { value: "all", label: "All deal types" },
+                  ...dealTypes.map((dealType) => ({ value: dealType, label: dealType })),
+                ],
+                onChange: setDealTypeFilter,
+              },
+              {
+                key: "deal-status",
+                label: "status",
+                value: dealStatusFilter,
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "draft", label: "Draft" },
+                  { value: "open", label: "Open" },
+                  { value: "matched", label: "Matched" },
+                  { value: "closed", label: "Closed" },
+                ],
+                onChange: setDealStatusFilter,
+              },
+              {
+                key: "deal-tier",
+                label: "minimum tier",
+                value: dealTierFilter,
+                options: [
+                  { value: "all", label: "All minimum tiers" },
+                  ...Object.entries(TIER_LABELS).map(([value, label]) => ({ value, label })),
+                ],
+                onChange: setDealTierFilter,
+              },
+            ]}
+            onClear={() => {
+              setDealSearch("");
+              setDealTypeFilter("all");
+              setDealStatusFilter("all");
+              setDealTierFilter("all");
+            }}
+          />
+          <TooltipProvider delayDuration={250}>
+            <table className="w-full table-fixed text-sm">
+              <colgroup>
+                <col style={{ width: "30%" }} />
+                <col style={{ width: "20%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "8%" }} />
+              </colgroup>
+              <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="p-3">Opportunity</th>
+                  <th className="p-3">Enterprise</th>
+                  <th className="p-3">Deal type</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Minimum tier</th>
+                  <th className="p-3"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDeals.map((deal) => (
+                  <tr key={deal.id} className="border-b transition hover:bg-muted/40">
+                    <td className="p-3 font-medium">{deal.title}</td>
+                    <td className="p-3 text-xs">{deal.enterprise_name}</td>
+                    <td className="p-3 text-xs">{deal.deal_type}</td>
+                    <td className="p-3">
+                      <CustomSelect
+                        value={deal.status}
+                        onValueChange={(value) =>
+                          toggleField("deal_opportunities", deal.id, "status", value)
+                        }
+                        aria-label={`Set status for ${deal.title}`}
+                        className="h-7 w-full rounded border bg-background px-2 text-xs"
+                      >
+                        <option value="draft">draft</option>
+                        <option value="open">open</option>
+                        <option value="matched">matched</option>
+                        <option value="closed">closed</option>
+                      </CustomSelect>
+                    </td>
+                    <td className="p-3 text-xs">
+                      {TIER_LABELS[deal.min_tier_required] ?? deal.min_tier_required}
+                    </td>
+                    <td className="p-3 text-right">
+                      <div className="flex justify-end gap-1">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${deal.title}`}
+                              onClick={() => setEditDeal(deal)}
+                              className="rounded p-1 hover:bg-muted"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Edit</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${deal.title}`}
+                              onClick={() => del("deal_opportunities", deal.id, deal.title)}
+                              className="rounded p-1 text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Delete</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredDeals.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-xs text-muted-foreground">
+                      {deals.length === 0 ? "No deals." : "No deals match these filters."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </TooltipProvider>
         </section>
       )}
 
@@ -2702,28 +3535,23 @@ function ProgramCard({
 
 /* ---------- Recognition ---------- */
 
-function RecognitionTab({ actor, members }: { actor: string; members: Profile[] }) {
-  const [badges, setBadges] = useState<any[]>([]);
-  const [profilesById, setProfilesById] = useState<Record<string, any>>({});
+function RecognitionTab({ members }: { members: Profile[] }) {
+  const [search, setSearch] = useState("");
+  const [tierFilter, setTierFilter] = useState("all");
 
-  const load = async () => {
-    const { data } = await supabase
-      .from("member_badges")
-      .select("*")
-      .order("awarded_at", { ascending: false })
-      .limit(200);
-    setBadges(data ?? []);
-    const map: any = {};
-    members.forEach((m) => {
-      map[m.id] = m;
-    });
-    setProfilesById(map);
-  };
-  useEffect(() => {
-    load();
-  }, [members]);
-
-  const top = [...members]
+  const matchingMembers = members.filter((member) => {
+    if (tierFilter !== "all" && member.membership_tier !== tierFilter) return false;
+    const needle = search.trim().toLowerCase();
+    return (
+      !needle ||
+      [member.full_name, member.organisation_name].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(needle),
+      )
+    );
+  });
+  const top = [...matchingMembers]
     .sort((a, b) => (b.engagement_score ?? 0) - (a.engagement_score ?? 0))
     .slice(0, 15);
 
@@ -2733,6 +3561,27 @@ function RecognitionTab({ actor, members }: { actor: string; members: Profile[] 
         <h2 className="mb-3 font-display text-xl inline-flex items-center gap-2">
           <Activity className="h-5 w-5" /> Engagement leaderboard
         </h2>
+        <AdminTableFilters
+          search={search}
+          searchPlaceholder="Search member or organisation…"
+          onSearchChange={setSearch}
+          filters={[
+            {
+              key: "tier",
+              label: "membership tier",
+              value: tierFilter,
+              options: [
+                { value: "all", label: "All tiers" },
+                ...Object.entries(TIER_LABELS).map(([value, label]) => ({ value, label })),
+              ],
+              onChange: setTierFilter,
+            },
+          ]}
+          onClear={() => {
+            setSearch("");
+            setTierFilter("all");
+          }}
+        />
         <div>
           <table className="w-full table-fixed text-sm">
             <colgroup>
@@ -2774,56 +3623,16 @@ function RecognitionTab({ actor, members }: { actor: string; members: Profile[] 
                   </td>
                 </tr>
               ))}
+              {top.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-10 text-center text-sm text-muted-foreground">
+                    No members match these filters.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section>
-        <h2 className="mb-3 font-display text-xl inline-flex items-center gap-2">
-          <Award className="h-5 w-5" /> Recently awarded badges
-        </h2>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {badges.slice(0, 30).map((b) => (
-            <div
-              key={b.id}
-              className="flex items-center justify-between rounded-xl border bg-card p-3"
-            >
-              <div className="min-w-0">
-                <div className="font-medium truncate">{b.label}</div>
-                <div className="text-[11px] text-muted-foreground truncate">
-                  {profilesById[b.user_id]?.full_name ?? b.user_id.slice(0, 8)}
-                  {b.cop ? ` · ${COPS.find((c) => c.key === b.cop)?.name}` : ""}
-                </div>
-              </div>
-              <button
-                onClick={async () => {
-                  if (!confirm(`Revoke "${b.label}"?`)) return;
-                  await supabase.from("member_badges").delete().eq("id", b.id);
-                  await logAudit({
-                    actorId: actor,
-                    action: "note.delete",
-                    targetType: "profile",
-                    targetId: b.user_id,
-                    metadata: { badge: b.badge_key },
-                  });
-                  load();
-                }}
-                className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-          {badges.length === 0 && (
-            <div className="col-span-full rounded-xl border bg-card p-6 text-center text-xs text-muted-foreground">
-              No badges awarded yet.
-            </div>
-          )}
-        </div>
-        <p className="mt-3 text-[11px] text-muted-foreground">
-          Tip: open a member from the CRM tab to award a custom badge.
-        </p>
       </section>
     </div>
   );
@@ -2985,6 +3794,13 @@ function BroadcastButton({ recipientIds, label }: { recipientIds: string[]; labe
 
 type AppRow = any;
 type PayRow = any;
+type ApplicationPaymentRow = {
+  id: string;
+  app: AppRow | null;
+  payment: PayRow | null;
+  payments: PayRow[];
+  successfulAmountKobo: number;
+};
 
 function money(kobo: number) {
   return "₦" + Math.round((kobo ?? 0) / 100).toLocaleString("en-NG");
@@ -2994,6 +3810,9 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
   const [apps, setApps] = useState<AppRow[]>([]);
   const [pays, setPays] = useState<PayRow[]>([]);
   const [q, setQ] = useState("");
+  const [requestedTierFilter, setRequestedTierFilter] = useState("all");
+  const [paymentFilter, setPaymentFilter] = useState("all");
+  const [accountTierFilter, setAccountTierFilter] = useState("all");
   const [open, setOpen] = useState<AppRow | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -3030,25 +3849,109 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
   }, [members]);
 
   const rows = useMemo(() => {
+    const appsByEmail = new Map<string, AppRow[]>();
+    const appsByPaymentReference = new Map<string, AppRow>();
+    for (const app of apps) {
+      const email = String(app.email ?? "").toLowerCase();
+      appsByEmail.set(email, [...(appsByEmail.get(email) ?? []), app]);
+      if (app.payment_reference) appsByPaymentReference.set(app.payment_reference, app);
+    }
+
+    const paymentsByEmail = new Map<string, PayRow[]>();
+    for (const payment of pays) {
+      const email = String(payment.email ?? "").toLowerCase();
+      const key = email || `payment-${payment.id}`;
+      paymentsByEmail.set(key, [...(paymentsByEmail.get(key) ?? []), payment]);
+    }
+
+    const matchedAppIds = new Set<string>();
+    const paymentRows: ApplicationPaymentRow[] = Array.from(paymentsByEmail.entries()).map(
+      ([email, memberPayments]) => {
+        const payment =
+          memberPayments.find((candidate) => candidate.status === "success") ?? memberPayments[0];
+        const app =
+          memberPayments
+            .map((candidate) => appsByPaymentReference.get(candidate.reference))
+            .find(Boolean) ??
+          appsByEmail.get(email)?.[0] ??
+          null;
+        if (app) matchedAppIds.add(app.id);
+        return {
+          id: `payment-${email}`,
+          app,
+          payment,
+          payments: memberPayments,
+          successfulAmountKobo: memberPayments
+            .filter((candidate) => candidate.status === "success")
+            .reduce((total, candidate) => total + (candidate.amount_kobo ?? 0), 0),
+        };
+      },
+    );
+    const applicationRows: ApplicationPaymentRow[] = apps
+      .filter((app) => !matchedAppIds.has(app.id))
+      .map((app) => ({
+        id: `application-${app.id}`,
+        app,
+        payment: null,
+        payments: [],
+        successfulAmountKobo: 0,
+      }));
     const needle = q.trim().toLowerCase();
-    return apps.filter((a) => {
-      if (!needle) return true;
-      return [a.full_name, a.email, a.organisation_name, a.tier_label].some((v) =>
-        String(v ?? "")
-          .toLowerCase()
-          .includes(needle),
-      );
-    });
-  }, [apps, q]);
+    return [...paymentRows, ...applicationRows]
+      .filter((row) => {
+        const app = row.app;
+        const payment = row.payment;
+        const email = String(app?.email ?? payment?.email ?? "").toLowerCase();
+        const requestedTier = app?.requested_tier ?? payment?.tier;
+        if (requestedTierFilter !== "all" && requestedTier !== requestedTierFilter) return false;
+        const paymentStatus = payment
+          ? payment.status === "success"
+            ? "paid"
+            : "pending"
+          : app?.payment_required
+            ? "pending"
+            : "not_required";
+        if (paymentFilter !== "all" && paymentStatus !== paymentFilter) return false;
+        const accountTier = profileByEmail.get(email)?.membership_tier ?? "no_account";
+        if (accountTierFilter !== "all" && accountTier !== accountTierFilter) return false;
+        return (
+          !needle ||
+          [
+            app?.full_name,
+            payment?.full_name,
+            email,
+            app?.organisation_name,
+            app?.tier_label,
+            ...row.payments.map((memberPayment) => memberPayment.reference),
+          ].some((v) =>
+            String(v ?? "")
+              .toLowerCase()
+              .includes(needle),
+          )
+        );
+      })
+      .sort((a, b) => {
+        const aDate = a.payment?.paid_at ?? a.payment?.created_at ?? a.app?.created_at ?? "";
+        const bDate = b.payment?.paid_at ?? b.payment?.created_at ?? b.app?.created_at ?? "";
+        return bDate.localeCompare(aDate);
+      });
+  }, [apps, pays, q, profileByEmail, requestedTierFilter, paymentFilter, accountTierFilter]);
 
   const totals = useMemo(() => {
     const paid = pays.filter((p) => p.status === "success");
+    const pendingEmails = new Set<string>();
+    for (const app of apps) {
+      const email = String(app.email ?? "").toLowerCase();
+      if (app.payment_required && payByEmail.get(email)?.status !== "success") {
+        pendingEmails.add(email);
+      }
+    }
+    for (const [email, payment] of payByEmail) {
+      if (payment.status !== "success") pendingEmails.add(email);
+    }
     return {
       apps: apps.length,
-      pendingPay: apps.filter(
-        (a) =>
-          a.payment_required && payByEmail.get(String(a.email).toLowerCase())?.status !== "success",
-      ).length,
+      pendingPay: pendingEmails.size,
       collected: paid.reduce((s, p) => s + (p.amount_kobo ?? 0), 0),
       paidCount: paid.length,
     };
@@ -3057,11 +3960,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
   return (
     <div className="flex-1 p-6 lg:p-8">
       <p className="mb-4 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
-        Applications are retained for records. Membership activates automatically on submission, and
+        Membership records are retained for reference. Membership activates automatically on
+        submission, and
         paid tiers are granted after payment verification.
       </p>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Applications" value={loading ? "—" : totals.apps} />
+        <MetricCard label="Membership" value={loading ? "—" : totals.apps} />
         <MetricCard
           label="Awaiting payment"
           value={loading ? "—" : totals.pendingPay}
@@ -3078,17 +3982,52 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
           tone="text-primary"
         />
       </div>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search name, email, organisation…"
-            className="h-9 w-72 rounded-md border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
-          />
-        </div>
-      </div>
+      <AdminTableFilters
+        search={q}
+        searchPlaceholder="Search name, email, organisation…"
+        onSearchChange={setQ}
+        filters={[
+          {
+            key: "requested-tier",
+            label: "requested tier",
+            value: requestedTierFilter,
+            options: [
+              { value: "all", label: "All requested tiers" },
+              ...Object.entries(TIER_LABELS).map(([value, label]) => ({ value, label })),
+            ],
+            onChange: setRequestedTierFilter,
+          },
+          {
+            key: "payment",
+            label: "payment status",
+            value: paymentFilter,
+            options: [
+              { value: "all", label: "All payments" },
+              { value: "paid", label: "Paid" },
+              { value: "pending", label: "Pending" },
+              { value: "not_required", label: "Not required" },
+            ],
+            onChange: setPaymentFilter,
+          },
+          {
+            key: "account-tier",
+            label: "account tier",
+            value: accountTierFilter,
+            options: [
+              { value: "all", label: "All account tiers" },
+              ...Object.entries(TIER_LABELS).map(([value, label]) => ({ value, label })),
+              { value: "no_account", label: "No account" },
+            ],
+            onChange: setAccountTierFilter,
+          },
+        ]}
+        onClear={() => {
+          setQ("");
+          setRequestedTierFilter("all");
+          setPaymentFilter("all");
+          setAccountTierFilter("all");
+        }}
+      />
 
       <div>
         <table className="w-full table-fixed text-sm">
@@ -3096,11 +4035,11 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
             <tr>
               <th className="p-3">Applicant</th>
               <th className="p-3">Organisation</th>
-              <th className="p-3">Tier requested</th>
+              <th className="p-3">Tier</th>
               <th className="p-3">Fee</th>
               <th className="p-3">Payment</th>
               <th className="p-3">Account tier</th>
-              <th className="p-3">Submitted</th>
+              <th className="p-3">Date</th>
             </tr>
           </thead>
           <tbody>
@@ -3114,45 +4053,82 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
             {!loading && rows.length === 0 && (
               <tr>
                 <td colSpan={7} className="p-10 text-center text-muted-foreground">
-                  No applications yet.
+                  No matching members or payments.
                 </td>
               </tr>
             )}
-            {rows.map((a) => {
-              const pay = payByEmail.get(String(a.email).toLowerCase());
-              const prof = profileByEmail.get(String(a.email).toLowerCase());
+            {rows.map((row) => {
+              const { app, payment, successfulAmountKobo } = row;
+              const email = String(app?.email ?? payment?.email ?? "");
+              const prof = profileByEmail.get(email.toLowerCase());
+              const paymentStatus = payment
+                ? payment.status === "success"
+                  ? "paid"
+                  : "pending"
+                : app?.payment_required
+                  ? "pending"
+                  : "not_required";
               return (
                 <tr
-                  key={a.id}
-                  onClick={() => setOpen(a)}
-                  className="cursor-pointer border-b transition hover:bg-muted/40"
+                  key={row.id}
+                  onClick={() => app && setOpen(app)}
+                  className={`${app ? "cursor-pointer " : ""}border-b transition hover:bg-muted/40`}
                 >
                   <td className="p-3">
-                    <div className="font-medium">{a.full_name}</div>
-                    <div className="text-xs text-muted-foreground">{a.email}</div>
-                  </td>
-                  <td className="p-3">
-                    <div>{a.organisation_name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {a.organisation_type || "—"}
+                    <div
+                      className="truncate font-medium"
+                      title={app?.full_name || payment?.full_name || "—"}
+                    >
+                      {app?.full_name || payment?.full_name || "—"}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground" title={email}>
+                      {email}
                     </div>
                   </td>
-                  <td className="p-3">{a.tier_label || TIER_LABELS[a.requested_tier]}</td>
                   <td className="p-3">
-                    {a.amount_naira > 0
-                      ? "₦" + Number(a.amount_naira).toLocaleString("en-NG")
-                      : "Free"}
+                    <div className="truncate" title={app?.organisation_name || "—"}>
+                      {app?.organisation_name || "—"}
+                    </div>
+                    <div
+                      className="truncate text-xs text-muted-foreground"
+                      title={app?.organisation_type || "—"}
+                    >
+                      {app?.organisation_type || "—"}
+                    </div>
                   </td>
                   <td className="p-3">
-                    {!a.payment_required ? (
+                    <div
+                      className="truncate"
+                      title={
+                        app?.tier_label ||
+                        TIER_LABELS[app?.requested_tier ?? payment?.tier] ||
+                        payment?.tier ||
+                        "—"
+                      }
+                    >
+                      {app?.tier_label ||
+                        TIER_LABELS[app?.requested_tier ?? payment?.tier] ||
+                        payment?.tier ||
+                        "—"}
+                    </div>
+                  </td>
+                  <td className="p-3">
+                    {payment
+                      ? money(successfulAmountKobo || payment.amount_kobo)
+                      : app?.amount_naira > 0
+                        ? "₦" + Number(app.amount_naira).toLocaleString("en-NG")
+                        : "Free"}
+                  </td>
+                  <td className="p-3">
+                    {paymentStatus === "not_required" ? (
                       <span className="text-xs text-muted-foreground">Not required</span>
-                    ) : pay?.status === "success" ? (
+                    ) : paymentStatus === "paid" ? (
                       <span className="inline-flex items-center gap-1 rounded-md bg-success/20 px-2 py-0.5 text-xs text-primary">
-                        <CreditCard className="h-3 w-3" /> {money(pay.amount_kobo)} paid
+                        Paid
                       </span>
                     ) : (
                       <span className="rounded-md bg-gold/25 px-2 py-0.5 text-xs text-gold-foreground">
-                        Pending
+                        {payment?.status || "Pending"}
                       </span>
                     )}
                   </td>
@@ -3164,7 +4140,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
                     )}
                   </td>
                   <td className="p-3 text-xs text-muted-foreground">
-                    {a.created_at ? format(new Date(a.created_at), "d MMM yyyy") : "—"}
+                    {(payment?.paid_at ?? payment?.created_at ?? app?.created_at)
+                      ? format(
+                          new Date(payment?.paid_at ?? payment?.created_at ?? app?.created_at),
+                          "d MMM yyyy",
+                        )
+                      : "—"}
                   </td>
                 </tr>
               );
