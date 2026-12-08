@@ -29,13 +29,13 @@ import {
   ArrowRight,
   Search,
   X,
+  ChevronDown,
   Pin,
   Trash2,
   Mail,
   ExternalLink,
   Shield,
   History,
-  Tag as TagIcon,
   Network,
   MessageSquare,
   Calendar,
@@ -1488,16 +1488,11 @@ function MemberDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [notes, setNotes] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
   const [badges, setBadges] = useState<any[]>([]);
   const [memberCops, setMemberCops] = useState<any[]>([]);
   const [bookings, setBookings] = useState<any[]>([]);
-  const [newNote, setNewNote] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
   const [badgeLabel, setBadgeLabel] = useState("");
-  const [tags, setTags] = useState<string[]>(member.crm_tags ?? []);
-  const [stage, setStage] = useState<string>(member.crm_stage ?? "lead");
   const [tier, setTier] = useState<string>(member.membership_tier);
   const [status, setStatus] = useState<string>(member.membership_status);
   const [accountStatus, setAccountStatus] = useState<AccountLifecycleStatus>(
@@ -1526,20 +1521,12 @@ function MemberDrawer({
   };
 
   useEffect(() => {
-    setTags(member.crm_tags ?? []);
-    setStage(member.crm_stage ?? "lead");
     setTier(member.membership_tier);
     setStatus(member.membership_status);
     setAccountStatusReason(member.account_status_reason ?? null);
     (async () => {
-      const [{ data: n }, { data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
+      const [{ data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
         [
-          supabase
-            .from("member_notes")
-            .select("*")
-            .eq("member_id", member.id)
-            .order("pinned", { ascending: false })
-            .order("created_at", { ascending: false }),
           supabase
             .from("admin_audit_log")
             .select("*")
@@ -1560,7 +1547,6 @@ function MemberDrawer({
             .limit(20),
         ],
       );
-      setNotes(n ?? []);
       setAudit(a ?? []);
       setBadges(b ?? []);
       setMemberCops(cm ?? []);
@@ -1585,13 +1571,6 @@ function MemberDrawer({
     onChanged();
   };
 
-  const saveStage = async (val: string) => {
-    setStage(val);
-    await updateProfile({ crm_stage: val }, "member.stage_change", {
-      from: member.crm_stage,
-      to: val,
-    });
-  };
   const saveTier = async (val: string) => {
     setTier(val);
     await updateProfile({ membership_tier: val as any }, "member.tier_change", {
@@ -1655,68 +1634,6 @@ function MemberDrawer({
     }
   };
 
-  const addTag = async () => {
-    const t = tagDraft.trim();
-    if (!t || tags.includes(t)) return;
-    const next = [...tags, t];
-    setTags(next);
-    setTagDraft("");
-    await updateProfile({ crm_tags: next }, "member.tags_change", { added: t });
-  };
-  const removeTag = async (t: string) => {
-    const next = tags.filter((x) => x !== t);
-    setTags(next);
-    await updateProfile({ crm_tags: next }, "member.tags_change", { removed: t });
-  };
-
-  const addNote = async () => {
-    if (!newNote.trim()) return;
-    const { data, error } = await supabase
-      .from("member_notes")
-      .insert({
-        member_id: member.id,
-        author_id: actorId,
-        body: newNote.trim(),
-      })
-      .select()
-      .single();
-    if (error) return toast.error(error.message);
-    setNotes((p) => [data as any, ...p]);
-    setNewNote("");
-    await logAudit({
-      actorId,
-      action: "note.create",
-      targetType: "note",
-      targetId: (data as any).id,
-      metadata: { member_id: member.id },
-    });
-  };
-  const togglePin = async (n: any) => {
-    const { error } = await supabase
-      .from("member_notes")
-      .update({ pinned: !n.pinned })
-      .eq("id", n.id);
-    if (error) return toast.error(error.message);
-    setNotes((p) =>
-      p
-        .map((x) => (x.id === n.id ? { ...x, pinned: !x.pinned } : x))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
-    );
-  };
-  const deleteNote = async (n: any) => {
-    if (!confirm("Delete this note?")) return;
-    const { error } = await supabase.from("member_notes").delete().eq("id", n.id);
-    if (error) return toast.error(error.message);
-    setNotes((p) => p.filter((x) => x.id !== n.id));
-    await logAudit({
-      actorId,
-      action: "note.delete",
-      targetType: "note",
-      targetId: n.id,
-      metadata: { member_id: member.id },
-    });
-  };
-
   const toggleRole = async (role: "admin" | "super_admin") => {
     const has = roles.includes(role);
     if (has) {
@@ -1755,7 +1672,7 @@ function MemberDrawer({
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-2xl flex-col overflow-y-auto bg-card shadow-xl cursor-auto"
+        className="flex h-full w-full max-w-xl flex-col overflow-y-auto bg-card shadow-xl cursor-auto"
       >
         <div className="flex items-start justify-between gap-3 border-b p-5">
           <div className="flex items-start gap-3">
@@ -1767,6 +1684,9 @@ function MemberDrawer({
                 {member.organisation_name} · {ORG_TYPE_LABELS[member.organisation_type] ?? ""}
               </div>
               <div className="mt-2 flex flex-wrap gap-1">
+                <span className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                  Account: {ACCOUNT_STATUS_LABELS[accountStatus]}
+                </span>
                 {roles.map((r) => (
                   <span
                     key={r}
@@ -1783,180 +1703,62 @@ function MemberDrawer({
           </button>
         </div>
 
-        {trialExpiry && (
-          <div className="border-b px-5 py-3 text-sm">
-            <div className="text-xs font-medium text-muted-foreground">Trial expiry</div>
-            <div>{trialExpiry.timestamp}</div>
-            <div className="text-xs text-muted-foreground">{trialExpiry.remaining}</div>
-          </div>
-        )}
-
-        {paidPeriod && (
-          <div className="border-b px-5 py-3 text-sm">
-            <div className="text-xs font-medium text-muted-foreground">Paid membership period</div>
-            <div>Upgrade initiated: {paidPeriod.initiatedAt}</div>
-            <div>Payment completed: {paidPeriod.paidAt}</div>
-            <div>Expires: {paidPeriod.expiryDate}</div>
-            <div className="text-xs text-muted-foreground">{paidPeriod.remaining}</div>
-          </div>
-        )}
-        {paymentLoadError && (
-          <div className="border-b px-5 py-3 text-xs text-destructive">
-            Payment history unavailable: {paymentLoadError}
-          </div>
-        )}
-
-        <div className="grid gap-3 border-b p-5 sm:grid-cols-3">
-          <Pick
-            label="Stage"
-            value={stage}
-            onChange={saveStage}
-            options={STAGES.map((s) => ({ value: s.key, label: s.label }))}
-          />
-          <Pick
-            label="Tier"
-            value={tier}
-            onChange={saveTier}
-            options={Object.entries(TIER_LABELS).map(([k, v]) => ({ value: k, label: v }))}
-          />
-          <Pick
-            label="Membership status"
-            value={status}
-            onChange={saveStatus}
-            options={(status === "pending"
-              ? ["pending", "suspended"]
-              : ["active", "lapsed", "suspended"]
-            ).map((s) => ({ value: s, label: s }))}
-          />
-        </div>
-
-        <Section title="Tags" icon={TagIcon}>
-          <div className="flex flex-wrap gap-1">
-            {tags.map((t) => (
-              <span
-                key={t}
-                className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"
-              >
-                {t}
-                <button
-                  onClick={() => removeTag(t)}
-                  className="text-muted-foreground hover:text-destructive"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-          <div className="mt-2 flex gap-2">
-            <input
-              value={tagDraft}
-              onChange={(e) => setTagDraft(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addTag())}
-              placeholder="Add a tag (e.g. VIP, funder, mentor)…"
-              className="h-9 flex-1 rounded-md border bg-background px-3 text-sm"
+        <Section title="Membership" icon={Briefcase}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Pick
+              label="Tier"
+              value={tier}
+              onChange={saveTier}
+              options={Object.entries(TIER_LABELS).map(([k, v]) => ({ value: k, label: v }))}
             />
-            <button
-              onClick={addTag}
-              className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground"
-            >
-              Add
-            </button>
+            <Pick
+              label="Membership status"
+              value={status}
+              onChange={saveStatus}
+              options={(status === "pending"
+                ? ["pending", "suspended"]
+                : ["active", "lapsed", "suspended"]
+              ).map((s) => ({ value: s, label: s }))}
+            />
           </div>
+          {trialExpiry && (
+            <div className="mt-4 rounded-md border p-3 text-sm">
+              <div className="text-xs font-medium text-muted-foreground">Trial expiry</div>
+              <div>{trialExpiry.timestamp}</div>
+              <div className="text-xs text-muted-foreground">{trialExpiry.remaining}</div>
+            </div>
+          )}
+          {paidPeriod && (
+            <div className="mt-4 rounded-md border p-3 text-sm">
+              <div className="text-xs font-medium text-muted-foreground">
+                Paid membership period
+              </div>
+              <div>Upgrade initiated: {paidPeriod.initiatedAt}</div>
+              <div>Payment completed: {paidPeriod.paidAt}</div>
+              <div>Expires: {paidPeriod.expiryDate}</div>
+              <div className="text-xs text-muted-foreground">{paidPeriod.remaining}</div>
+            </div>
+          )}
+          {paymentLoadError && (
+            <p className="mt-3 text-xs text-destructive">
+              Payment history unavailable: {paymentLoadError}
+            </p>
+          )}
         </Section>
 
-        {isSuperAdmin && (
-          <Section title="Role management" icon={Shield}>
-            <div className="flex flex-wrap gap-2">
-              {(["admin", "super_admin"] as const).map((r) => {
-                const has = roles.includes(r);
-                return (
-                  <button
-                    key={r}
-                    onClick={() => toggleRole(r)}
-                    className={`rounded-md border px-3 py-1.5 text-xs ${has ? "border-destructive bg-destructive/10 text-destructive" : "hover:bg-muted"}`}
-                  >
-                    {has ? `Revoke ${r.replace("_", " ")}` : `Grant ${r.replace("_", " ")}`}
-                  </button>
-                );
-              })}
-            </div>
-          </Section>
-        )}
-
-        <Section title="Private staff notes">
-          <div className="space-y-2">
-            <textarea
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              rows={2}
-              placeholder="Add a CRM note…"
-              className="w-full rounded-md border bg-background p-2 text-sm"
-            />
-            <div className="flex justify-end">
-              <button
-                onClick={addNote}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground"
-              >
-                Add note
-              </button>
-            </div>
-          </div>
-          <div className="mt-3 space-y-2">
-            {notes.map((n) => (
-              <div
-                key={n.id}
-                className={`rounded-md border p-3 text-sm ${n.pinned ? "border-gold/50 bg-gold/10" : ""}`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="whitespace-pre-wrap">{n.body}</p>
-                  <div className="flex gap-1">
-                    <button
-                      onClick={() => togglePin(n)}
-                      className="rounded p-1 text-muted-foreground hover:bg-muted"
-                    >
-                      <Pin className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => deleteNote(n)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-1 text-[10px] text-muted-foreground">
-                  {formatDistanceToNow(new Date(n.created_at), { addSuffix: true })}
-                </div>
+        <Section title="Profile details">
+          <div className="grid gap-3 text-sm sm:grid-cols-2">
+            <Detail label="Role title" value={member.role_title || "—"} />
+            <Detail label="Phone" value={member.phone || "—"} />
+            <Detail label="Location" value={member.location || "—"} />
+            <Detail label="Website" value={member.website_url || "—"} />
+            <Detail label="LinkedIn" value={member.linkedin_url || "—"} />
+            <Detail label="Sectors" value={(member.sectors ?? []).join(", ") || "—"} />
+            <Detail label="SDG focus" value={(member.sdg_focus ?? []).join(", ") || "—"} />
+            {member.bio && (
+              <div className="sm:col-span-2">
+                <Detail label="Bio" value={member.bio} />
               </div>
-            ))}
-            {notes.length === 0 && (
-              <div className="text-xs text-muted-foreground">No notes yet.</div>
-            )}
-          </div>
-        </Section>
-
-        <Section title="Activity timeline" icon={History}>
-          <div className="space-y-2">
-            {audit.map((a) => (
-              <div
-                key={a.id}
-                className="rounded-md border p-2 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
-                  <span className="text-muted-foreground">
-                    {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
-                  </span>
-                </div>
-                {typeof a.metadata?.reason === "string" && a.metadata.reason && (
-                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    Reason: {a.metadata.reason}
-                  </p>
-                )}
-              </div>
-            ))}
-            {audit.length === 0 && (
-              <div className="text-xs text-muted-foreground">No activity logged.</div>
             )}
           </div>
         </Section>
@@ -1998,7 +1800,30 @@ function MemberDrawer({
           )}
         </Section>
 
-        <Section title="Badges" icon={Award}>
+        <Section title="Activity timeline" icon={History}>
+          <div className="space-y-2">
+            {audit.map((a) => (
+              <div key={a.id} className="rounded-md border p-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
+                  <span className="text-muted-foreground">
+                    {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
+                  </span>
+                </div>
+                {typeof a.metadata?.reason === "string" && a.metadata.reason && (
+                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                    Reason: {a.metadata.reason}
+                  </p>
+                )}
+              </div>
+            ))}
+            {audit.length === 0 && (
+              <div className="text-xs text-muted-foreground">No activity logged.</div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="Badges" icon={Award} collapsible>
           <div className="flex flex-wrap gap-1">
             {badges.length === 0 && (
               <span className="text-xs text-muted-foreground">No badges yet.</span>
@@ -2082,40 +1907,55 @@ function MemberDrawer({
           </div>
         </Section>
 
-        <Section title="Send a message" icon={MessageSquare}>
-          <AdminSendMessage recipientId={member.id} actorId={actorId} onSent={onChanged} />
-        </Section>
-
-        <Section title="Send a notification" icon={Mail}>
-          <AdminSendNotification recipientIds={[member.id]} onSent={onChanged} />
-        </Section>
-
-        <Section title="Quick actions">
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={`mailto:${member.email}`}
-              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
-            >
-              <Mail className="h-3 w-3" /> Email
-            </a>
-            {member.linkedin_url && (
+        <Section title="Communication" icon={MessageSquare} collapsible>
+          <div className="space-y-4">
+            <AdminSendMessage recipientId={member.id} actorId={actorId} onSent={onChanged} />
+            <AdminSendNotification recipientIds={[member.id]} onSent={onChanged} />
+            <div className="flex flex-wrap gap-2">
               <a
-                href={member.linkedin_url}
-                target="_blank"
-                rel="noreferrer"
+                href={`mailto:${member.email}`}
                 className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
               >
-                <ExternalLink className="h-3 w-3" /> LinkedIn
+                <Mail className="h-3 w-3" /> Email
               </a>
-            )}
-            <a
-              href={`/messages?to=${member.id}`}
-              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
-            >
-              <Mail className="h-3 w-3" /> Open DM
-            </a>
+              {member.linkedin_url && (
+                <a
+                  href={member.linkedin_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
+                >
+                  <ExternalLink className="h-3 w-3" /> LinkedIn
+                </a>
+              )}
+              <a
+                href={`/messages?to=${member.id}`}
+                className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
+              >
+                <Mail className="h-3 w-3" /> Open DM
+              </a>
+            </div>
           </div>
         </Section>
+
+        {isSuperAdmin && (
+          <Section title="Role management" icon={Shield} collapsible>
+            <div className="flex flex-wrap gap-2">
+              {(["admin", "super_admin"] as const).map((r) => {
+                const has = roles.includes(r);
+                return (
+                  <button
+                    key={r}
+                    onClick={() => toggleRole(r)}
+                    className={`rounded-md border px-3 py-1.5 text-xs ${has ? "border-destructive bg-destructive/10 text-destructive" : "hover:bg-muted"}`}
+                  >
+                    {has ? `Revoke ${r.replace("_", " ")}` : `Grant ${r.replace("_", " ")}`}
+                  </button>
+                );
+              })}
+            </div>
+          </Section>
+        )}
 
         <Section title="Account lifecycle" icon={Shield}>
           <div className="space-y-3">
@@ -2294,11 +2134,27 @@ function Section({
   title,
   icon: Icon,
   children,
+  collapsible = false,
 }: {
   title: string;
   icon?: any;
   children: React.ReactNode;
+  collapsible?: boolean;
 }) {
+  if (collapsible) {
+    return (
+      <details className="group border-b p-5">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden">
+          <span className="inline-flex items-center gap-2">
+            {Icon && <Icon className="h-3.5 w-3.5" />} {title}
+          </span>
+          <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="mt-3">{children}</div>
+      </details>
+    );
+  }
+
   return (
     <section className="border-b p-5">
       <h3 className="mb-2 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
