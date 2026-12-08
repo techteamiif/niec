@@ -6,9 +6,11 @@ import { useAuth } from "@/lib/auth";
 import { TierBadge } from "@/components/TierBadge";
 import { UserAvatar } from "@/components/Avatar";
 import { TIER_LABELS, ORG_TYPE_LABELS } from "@/lib/niec";
+import { useBulkSelection, type BulkUserFilters } from "@/lib/use-bulk-selection";
 import { updateAccountLifecycle, type AccountLifecycleStatus } from "@/lib/account.functions";
 import { sanitizeRichText } from "@/lib/rich-text";
 import { toast } from "sonner";
+import { UserBulkActions } from "@/components/admin/UserBulkActions";
 import {
   differenceInCalendarDays,
   format,
@@ -171,6 +173,10 @@ function AdminCRM() {
   const [tierFilter, setTierFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
   const [selected, setSelected] = useState<Profile | null>(null);
+  const [page, setPage] = useState(1);
+  const bulkSelection = useBulkSelection();
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const lastSelectedIndex = useRef<number | null>(null);
 
   const load = async () => {
     const [{ data: m }, { data: r }] = await Promise.all([
@@ -264,6 +270,35 @@ function AdminCRM() {
     });
   }, [members, search, stageFilter, statusFilter, tierFilter, tagFilter]);
 
+  const pageSize = 20;
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const pageMembers = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const selectedCount = bulkSelection.count(filtered.length);
+  const selectedProfiles =
+    bulkSelection.selection.mode === "all_matching"
+      ? filtered.filter((member) => bulkSelection.isSelected(member.id))
+      : members.filter((member) => bulkSelection.isSelected(member.id));
+  const allPageSelected =
+    pageMembers.length > 0 && pageMembers.every((member) => bulkSelection.isSelected(member.id));
+  const somePageSelected = pageMembers.some((member) => bulkSelection.isSelected(member.id));
+  const bulkFilters: BulkUserFilters = {
+    search,
+    stage: stageFilter,
+    membership_status: statusFilter,
+    tier: tierFilter,
+    tag: tagFilter,
+  };
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = somePageSelected && !allPageSelected;
+    }
+  }, [somePageSelected, allPageSelected]);
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, pageCount));
+  }, [pageCount]);
+
   const counts = useMemo(() => {
     const c = { pending: 0, active: 0, lapsed: 0, suspended: 0, total: members.length };
     members.forEach((m) => {
@@ -272,15 +307,25 @@ function AdminCRM() {
     return c;
   }, [members]);
 
+  const updateFilter = (update: () => void) => {
+    update();
+    bulkSelection.clear();
+    lastSelectedIndex.current = null;
+    setPage(1);
+  };
+
   const clearFilters = () => {
     setSearch("");
     setStageFilter("all");
     setStatusFilter("all");
     setTierFilter("all");
     setTagFilter("all");
+    bulkSelection.clear();
+    lastSelectedIndex.current = null;
+    setPage(1);
   };
 
-  const exportFilteredMembers = () => {
+  const exportMembers = (exportRows: Profile[]) => {
     const columns = [
       { label: "Name", value: (member: Profile) => member.full_name },
       { label: "Email", value: (member: Profile) => member.email },
@@ -311,7 +356,7 @@ function AdminCRM() {
     };
     const csv = [
       columns.map(({ label }) => escapeCsvValue(label)).join(","),
-      ...filtered.map((member) =>
+      ...exportRows.map((member) =>
         columns.map(({ value }) => escapeCsvValue(value(member))).join(","),
       ),
     ].join("\r\n");
@@ -321,6 +366,25 @@ function AdminCRM() {
     link.download = `members-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
+  };
+  const exportFilteredMembers = () => exportMembers(filtered);
+  const exportSelectedMembers = () => exportMembers(selectedProfiles);
+
+  const handleRowSelection = (
+    memberId: string,
+    index: number,
+    checked: boolean,
+    shiftKey: boolean,
+  ) => {
+    const lastIndex = lastSelectedIndex.current;
+    const ids =
+      shiftKey && lastIndex !== null
+        ? pageMembers
+            .slice(Math.min(lastIndex, index), Math.max(lastIndex, index) + 1)
+            .map((member) => member.id)
+        : [memberId];
+    bulkSelection.setUsersSelected(ids, checked);
+    lastSelectedIndex.current = index;
   };
 
   const pageTitle = {
@@ -380,14 +444,14 @@ function AdminCRM() {
             <div className="mx-6 mb-5 mt-3 grid grid-cols-1 items-center gap-2 rounded-xl border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(220px,1.5fr)_repeat(4,minmax(120px,1fr))_auto] lg:mx-10">
               <input
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => updateFilter(() => setSearch(e.target.value))}
                 placeholder="Search by name, email, organisation, tag…"
                 aria-label="Search users"
                 className="h-9 min-w-0 rounded-md border bg-background px-3 text-sm"
               />
               <CustomSelect
                 value={stageFilter}
-                onValueChange={setStageFilter}
+                onValueChange={(value) => updateFilter(() => setStageFilter(value))}
                 aria-label="Filter by pipeline stage"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
@@ -400,7 +464,7 @@ function AdminCRM() {
               </CustomSelect>
               <CustomSelect
                 value={statusFilter}
-                onValueChange={setStatusFilter}
+                onValueChange={(value) => updateFilter(() => setStatusFilter(value))}
                 aria-label="Filter by membership status"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
@@ -412,7 +476,7 @@ function AdminCRM() {
               </CustomSelect>
               <CustomSelect
                 value={tierFilter}
-                onValueChange={setTierFilter}
+                onValueChange={(value) => updateFilter(() => setTierFilter(value))}
                 aria-label="Filter by membership tier"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
@@ -425,7 +489,7 @@ function AdminCRM() {
               </CustomSelect>
               <CustomSelect
                 value={tagFilter}
-                onValueChange={setTagFilter}
+                onValueChange={(value) => updateFilter(() => setTagFilter(value))}
                 aria-label="Filter by member tag"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
@@ -455,78 +519,189 @@ function AdminCRM() {
                 {filtered.length} result{filtered.length === 1 ? "" : "s"}
               </span>
               <BroadcastButton
-                recipientIds={filtered.map((m) => m.id)}
-                label={`Broadcast to ${filtered.length}`}
+                recipientIds={
+                  selectedCount > 0
+                    ? selectedProfiles.map((member) => member.id)
+                    : filtered.map((member) => member.id)
+                }
+                label={
+                  selectedCount > 0
+                    ? `Broadcast to ${selectedCount} selected`
+                    : `Broadcast to ${filtered.length}`
+                }
               />
             </div>
-            <div className="mx-6 min-h-0 flex-1 lg:mx-10">
-              <table className="w-full table-fixed text-sm">
-                <thead className="sticky top-[8.5rem] z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
-                  <tr>
-                    <th className="p-3">Member</th>
-                    <th className="p-3">Organisation</th>
-                    <th className="p-3">Account</th>
-                    <th className="p-3">Tier</th>
-                    <th className="p-3">Membership</th>
-                    <th className="p-3">Joined</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((m) => {
-                    return (
-                      <tr
-                        key={m.id}
-                        onClick={() => setSelected(m)}
-                        className="cursor-pointer border-b transition hover:bg-muted/40"
-                      >
-                        <td className="p-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium">{m.full_name || "—"}</div>
-                            <div className="truncate text-xs text-muted-foreground">{m.email}</div>
-                          </div>
-                        </td>
-                        <td className="p-3 text-muted-foreground">
-                          <div className="truncate">{m.organisation_name || "—"}</div>
-                          <div className="text-[11px]">
-                            {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
-                          </div>
-                        </td>
-                        <td className="p-3">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[11px] ${
-                              m.account_status === "active"
-                                ? "bg-success/20 text-primary"
-                                : m.account_status === "suspended"
-                                  ? "bg-gold/25 text-gold-foreground"
-                                  : "bg-destructive/15 text-destructive"
+            {pageMembers.length === pageSize &&
+              pageMembers.every((member) => bulkSelection.isSelected(member.id)) &&
+              filtered.length > pageSize &&
+              bulkSelection.selection.mode !== "all_matching" && (
+                <div className="mx-6 flex items-center gap-2 border-b bg-primary/5 px-4 py-2 text-sm lg:mx-10">
+                  <span>
+                    {pageMembers.length} users on this page are selected.{" "}
+                    <button
+                      type="button"
+                      className="font-semibold text-primary underline-offset-2 hover:underline"
+                      onClick={() => bulkSelection.selectAllMatching(bulkFilters)}
+                    >
+                      Select all {filtered.length} matching users.
+                    </button>
+                  </span>
+                </div>
+              )}
+            <div className="mx-6 flex min-h-0 flex-1 flex-col lg:mx-10">
+              <div className="min-h-0 flex-1 overflow-auto">
+                <div className="min-w-[900px]">
+                  <table className="w-full table-fixed text-sm">
+                    <thead className="sticky top-0 z-10 border-b bg-muted text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                      <tr>
+                        <th className="w-12 p-3">
+                          <input
+                            ref={selectAllRef}
+                            type="checkbox"
+                            checked={allPageSelected}
+                            aria-label="Select all users on this page"
+                            onChange={(event) =>
+                              bulkSelection.setUsersSelected(
+                                pageMembers.map((member) => member.id),
+                                event.target.checked,
+                              )
+                            }
+                          />
+                        </th>
+                        <th className="p-3">Member</th>
+                        <th className="p-3">Organisation</th>
+                        <th className="p-3">Account</th>
+                        <th className="p-3">Tier</th>
+                        <th className="p-3">Membership</th>
+                        <th className="p-3">Joined</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pageMembers.map((m, index) => {
+                        const rowSelected = bulkSelection.isSelected(m.id);
+                        return (
+                          <tr
+                            key={m.id}
+                            onClick={() => setSelected(m)}
+                            className={`cursor-pointer border-b transition hover:bg-muted/40 ${
+                              rowSelected ? "bg-primary/5" : ""
                             }`}
                           >
-                            {getAccountStatusLabel(m.account_status)}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <TierBadge tier={m.membership_tier} />
-                        </td>
-                        <td className="p-3">
-                          <span className="rounded bg-muted px-2 py-0.5 text-[11px]">
-                            {m.membership_status}
-                          </span>
-                        </td>
-                        <td className="p-3 text-xs text-muted-foreground">
-                          {format(new Date(m.joined_at), "PP")}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {filtered.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="p-10 text-center text-sm text-muted-foreground">
-                        No members match these filters.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                            <td className="p-3" onClick={(event) => event.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={rowSelected}
+                                aria-label={`Select ${m.full_name || m.email || "user"}`}
+                                onChange={(event) =>
+                                  handleRowSelection(
+                                    m.id,
+                                    index,
+                                    event.target.checked,
+                                    event.nativeEvent instanceof MouseEvent &&
+                                      event.nativeEvent.shiftKey,
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="p-3">
+                              <div className="min-w-0">
+                                <div className="truncate font-medium">{m.full_name || "—"}</div>
+                                <div className="truncate text-xs text-muted-foreground">
+                                  {m.email}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-3 text-muted-foreground">
+                              <div className="truncate">{m.organisation_name || "—"}</div>
+                              <div className="text-[11px]">
+                                {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <span
+                                className={`rounded px-2 py-0.5 text-[11px] ${
+                                  m.account_status === "active"
+                                    ? "bg-success/20 text-primary"
+                                    : m.account_status === "suspended"
+                                      ? "bg-gold/25 text-gold-foreground"
+                                      : "bg-destructive/15 text-destructive"
+                                }`}
+                              >
+                                {getAccountStatusLabel(m.account_status)}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              <TierBadge tier={m.membership_tier} />
+                            </td>
+                            <td className="p-3">
+                              <span className="rounded bg-muted px-2 py-0.5 text-[11px]">
+                                {m.membership_status}
+                              </span>
+                            </td>
+                            <td className="p-3 text-xs text-muted-foreground">
+                              {format(new Date(m.joined_at), "PP")}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filtered.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="p-10 text-center text-sm text-muted-foreground"
+                          >
+                            No members match these filters.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="flex items-center justify-between border-t bg-card px-3 py-2 text-xs text-muted-foreground">
+                <span>
+                  {filtered.length === 0
+                    ? "0 users"
+                    : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, filtered.length)} of ${filtered.length}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={page <= 1}
+                    onClick={() => setPage((current) => Math.max(1, current - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <span aria-live="polite">
+                    Page {page} of {pageCount}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={page >= pageCount}
+                    onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+              <UserBulkActions
+                selection={bulkSelection.selection}
+                selectedCount={selectedCount}
+                selectedProfiles={selectedProfiles}
+                roles={roles}
+                actorId={user!.id}
+                isSuperAdmin={isSuperAdmin}
+                onClear={() => {
+                  bulkSelection.clear();
+                  lastSelectedIndex.current = null;
+                }}
+                onExportSelected={exportSelectedMembers}
+                onCompleted={load}
+              />
             </div>
           </div>
         )}
@@ -1508,8 +1683,7 @@ function MemberDrawer({
   const trialExpiry = getMembershipTrialExpiry(member, now);
   const paidPeriod = getPaidMembershipPeriod(member, payment, now, paymentLoadError);
   const targetIsStaff = roles.some((role) => role === "admin" || role === "super_admin");
-  const canManageAccountLifecycle =
-    member.id !== actorId && (isSuperAdmin || !targetIsStaff);
+  const canManageAccountLifecycle = member.id !== actorId && (isSuperAdmin || !targetIsStaff);
 
   const reloadBadges = async () => {
     const { data } = await supabase
@@ -1525,28 +1699,26 @@ function MemberDrawer({
     setStatus(member.membership_status);
     setAccountStatusReason(member.account_status_reason ?? null);
     (async () => {
-      const [{ data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
-        [
-          supabase
-            .from("admin_audit_log")
-            .select("*")
-            .eq("target_id", member.id)
-            .order("created_at", { ascending: false })
-            .limit(50),
-          supabase
-            .from("member_badges")
-            .select("*")
-            .eq("user_id", member.id)
-            .order("awarded_at", { ascending: false }),
-          supabase.from("cop_memberships").select("cop, joined_at").eq("member_id", member.id),
-          supabase
-            .from("mentorship_bookings")
-            .select("id, topic, status, mentor_id, requester_id, created_at")
-            .or(`mentor_id.eq.${member.id},requester_id.eq.${member.id}`)
-            .order("created_at", { ascending: false })
-            .limit(20),
-        ],
-      );
+      const [{ data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all([
+        supabase
+          .from("admin_audit_log")
+          .select("*")
+          .eq("target_id", member.id)
+          .order("created_at", { ascending: false })
+          .limit(50),
+        supabase
+          .from("member_badges")
+          .select("*")
+          .eq("user_id", member.id)
+          .order("awarded_at", { ascending: false }),
+        supabase.from("cop_memberships").select("cop, joined_at").eq("member_id", member.id),
+        supabase
+          .from("mentorship_bookings")
+          .select("id, topic, status, mentor_id, requester_id, created_at")
+          .or(`mentor_id.eq.${member.id},requester_id.eq.${member.id}`)
+          .order("created_at", { ascending: false })
+          .limit(20),
+      ]);
       setAudit(a ?? []);
       setBadges(b ?? []);
       setMemberCops(cm ?? []);
@@ -2091,8 +2263,8 @@ function MemberDrawer({
                 <DialogTitle>Ban account</DialogTitle>
               </DialogHeader>
               <p className="text-sm text-muted-foreground">
-                The member will be blocked from signing in. A reason is required and recorded in
-                the admin audit log.
+                The member will be blocked from signing in. A reason is required and recorded in the
+                admin audit log.
               </p>
               <div className="space-y-2">
                 <Label htmlFor="account-ban-reason">Reason (required)</Label>
@@ -4140,8 +4312,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
     <div className="flex-1 p-6 lg:p-8">
       <p className="mb-4 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
         Membership records are retained for reference. Membership activates automatically on
-        submission, and
-        paid tiers are granted after payment verification.
+        submission, and paid tiers are granted after payment verification.
       </p>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard label="Membership" value={loading ? "—" : totals.memberships} />

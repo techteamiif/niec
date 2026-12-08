@@ -7,6 +7,9 @@ project_id = "niec"
 [functions.notification-email]
 verify_jwt = false
 
+[functions.bulk-message-worker]
+verify_jwt = true
+
 [api]
 enabled = true
 # Port to use for the API URL.

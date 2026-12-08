@@ -44,6 +44,129 @@ export type Database = {
         }
         Relationships: []
       }
+      admin_bulk_operations: {
+        Row: {
+          action: string
+          actor_id: string
+          created_at: string
+          metadata: Json
+          operation_id: string
+        }
+        Insert: {
+          action: string
+          actor_id: string
+          created_at?: string
+          metadata?: Json
+          operation_id: string
+        }
+        Update: {
+          action?: string
+          actor_id?: string
+          created_at?: string
+          metadata?: Json
+          operation_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "admin_bulk_operations_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      admin_bulk_operation_results: {
+        Row: {
+          created_at: string
+          new_value: Json | null
+          old_value: Json | null
+          operation_id: string
+          reason: string | null
+          status: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          new_value?: Json | null
+          old_value?: Json | null
+          operation_id: string
+          reason?: string | null
+          status: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          new_value?: Json | null
+          old_value?: Json | null
+          operation_id?: string
+          reason?: string | null
+          status?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "admin_bulk_operation_results_operation_id_fkey"
+            columns: ["operation_id"]
+            isOneToOne: false
+            referencedRelation: "admin_bulk_operations"
+            referencedColumns: ["operation_id"]
+          },
+        ]
+      }
+      bulk_message_queue: {
+        Row: {
+          attempts: number
+          body: string
+          claimed_at: string | null
+          email: string
+          id: string
+          last_error: string | null
+          operation_id: string
+          queued_at: string
+          recipient_id: string
+          sent_at: string | null
+          status: string
+          subject: string
+        }
+        Insert: {
+          attempts?: number
+          body: string
+          claimed_at?: string | null
+          email: string
+          id?: string
+          last_error?: string | null
+          operation_id: string
+          queued_at?: string
+          recipient_id: string
+          sent_at?: string | null
+          status?: string
+          subject: string
+        }
+        Update: {
+          attempts?: number
+          body?: string
+          claimed_at?: string | null
+          email?: string
+          id?: string
+          last_error?: string | null
+          operation_id?: string
+          queued_at?: string
+          recipient_id?: string
+          sent_at?: string | null
+          status?: string
+          subject?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bulk_message_queue_operation_id_fkey"
+            columns: ["operation_id"]
+            isOneToOne: false
+            referencedRelation: "admin_bulk_operations"
+            referencedColumns: ["operation_id"]
+          },
+        ]
+      }
       account_lifecycle_refresh: {
         Row: {
           updated_at: string
@@ -1403,6 +1526,42 @@ export type Database = {
         }
         Returns: number
       }
+      admin_bulk_users: {
+        Args: {
+          _action: string
+          _after_id: string | null
+          _excluded_ids: string[]
+          _filters: Json | null
+          _operation_id: string
+          _params: Json
+          _user_ids: string[] | null
+        }
+        Returns: {
+          id: string
+          new_value: Json | null
+          old_value: Json | null
+          reason: string | null
+          status: "success" | "skipped" | "failed"
+        }[]
+      }
+      admin_queue_message_test: {
+        Args: { _body: string; _subject: string }
+        Returns: string
+      }
+      claim_bulk_message_queue: {
+        Args: { _actor_id: string; _limit: number; _operation_id: string }
+        Returns: {
+          body: string
+          email: string
+          id: string
+          recipient_id: string
+          subject: string
+        }[]
+      }
+      finish_bulk_message_queue: {
+        Args: { _actor_id: string; _error: string | null; _queue_id: string; _sent: boolean }
+        Returns: undefined
+      }
       admin_overview_analytics: {
         Args: {
           _compare: string
@@ -1752,6 +1911,7 @@ export type Database = {
         | "onboarding_complete"
         | "membership_tier_changed"
         | "membership_expiry"
+        | "bulk_message"
       org_type:
         | "investor"
         | "dfi"
@@ -1968,6 +2128,7 @@ export const Constants = {
         "onboarding_complete",
         "membership_tier_changed",
         "membership_expiry",
+        "bulk_message",
       ],
       org_type: [
         "investor",
