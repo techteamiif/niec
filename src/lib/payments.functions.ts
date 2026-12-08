@@ -38,7 +38,19 @@ async function getAuthenticatedUserId() {
   const { data, error } = await authClient.auth.getClaims(token);
   if (error || !data?.claims?.sub) throw new Error("Could not verify the signed-in account.");
 
-  return data.claims.sub;
+  const userId = data.claims.sub;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: profile, error: profileError } = await supabaseAdmin
+    .from("profiles")
+    .select("account_status")
+    .eq("id", userId)
+    .maybeSingle();
+  if (profileError) throw new Error(`Could not verify account access: ${profileError.message}`);
+  if (!profile || profile.account_status !== "active") {
+    throw new Error("This account cannot access payment actions while its account status is restricted.");
+  }
+
+  return userId;
 }
 
 export const initMembershipPayment = createServerFn({ method: "POST" })

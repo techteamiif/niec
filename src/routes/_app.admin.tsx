@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { TierBadge } from "@/components/TierBadge";
 import { UserAvatar } from "@/components/Avatar";
 import { TIER_LABELS, ORG_TYPE_LABELS } from "@/lib/niec";
+import { updateAccountLifecycle, type AccountLifecycleStatus } from "@/lib/account.functions";
 import { sanitizeRichText } from "@/lib/rich-text";
 import { toast } from "sonner";
 import {
@@ -28,13 +29,13 @@ import {
   ArrowRight,
   Search,
   X,
+  ChevronDown,
   Pin,
   Trash2,
   Mail,
   ExternalLink,
   Shield,
   History,
-  Tag as TagIcon,
   Network,
   MessageSquare,
   Calendar,
@@ -126,6 +127,27 @@ const STAGES = [
   { key: "churned", label: "Churned", color: "bg-destructive/15 text-destructive" },
 ] as const;
 
+const ACCOUNT_STATUS_LABELS: Record<AccountLifecycleStatus, string> = {
+  active: "Active",
+  suspended: "Suspended",
+  deactivated: "Deactivated",
+  banned: "Banned",
+  deleted: "Deleted",
+};
+
+function getAccountStatusLabel(status: unknown): string {
+  if (
+    status === "active" ||
+    status === "suspended" ||
+    status === "deactivated" ||
+    status === "banned" ||
+    status === "deleted"
+  ) {
+    return ACCOUNT_STATUS_LABELS[status];
+  }
+  return ACCOUNT_STATUS_LABELS.active;
+}
+
 type Profile = any;
 type Role = { user_id: string; role: "member" | "admin" | "super_admin" };
 type MembershipPaymentSummary = Pick<
@@ -157,6 +179,9 @@ function AdminCRM() {
     ]);
     const profiles = (m ?? []) as Profile[];
     setMembers(profiles);
+    setSelected((current: Profile | null) =>
+      current ? (profiles.find((profile) => profile.id === current.id) ?? current) : current,
+    );
     setMembersLoaded(true);
     setRoles((r ?? []) as Role[]);
 
@@ -263,6 +288,10 @@ function AdminCRM() {
       {
         label: "Organisation type",
         value: (member: Profile) => ORG_TYPE_LABELS[member.organisation_type] ?? "",
+      },
+      {
+        label: "Account status",
+        value: (member: Profile) => getAccountStatusLabel(member.account_status),
       },
       {
         label: "Membership tier",
@@ -375,7 +404,7 @@ function AdminCRM() {
                 aria-label="Filter by membership status"
                 className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
               >
-                <option value="all">All statuses</option>
+                <option value="all">All membership statuses</option>
                 <option value="pending">Pending</option>
                 <option value="active">Active</option>
                 <option value="lapsed">Lapsed</option>
@@ -436,8 +465,9 @@ function AdminCRM() {
                   <tr>
                     <th className="p-3">Member</th>
                     <th className="p-3">Organisation</th>
+                    <th className="p-3">Account</th>
                     <th className="p-3">Tier</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">Membership</th>
                     <th className="p-3">Joined</th>
                   </tr>
                 </thead>
@@ -460,6 +490,19 @@ function AdminCRM() {
                           <div className="text-[11px]">
                             {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
                           </div>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] ${
+                              m.account_status === "active"
+                                ? "bg-success/20 text-primary"
+                                : m.account_status === "suspended"
+                                  ? "bg-gold/25 text-gold-foreground"
+                                  : "bg-destructive/15 text-destructive"
+                            }`}
+                          >
+                            {getAccountStatusLabel(m.account_status)}
+                          </span>
                         </td>
                         <td className="p-3">
                           <TierBadge tier={m.membership_tier} />
@@ -1445,20 +1488,28 @@ function MemberDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [notes, setNotes] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
   const [badges, setBadges] = useState<any[]>([]);
   const [memberCops, setMemberCops] = useState<any[]>([]);
   const [bookings, setBookings] = useState<any[]>([]);
-  const [newNote, setNewNote] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
   const [badgeLabel, setBadgeLabel] = useState("");
-  const [tags, setTags] = useState<string[]>(member.crm_tags ?? []);
-  const [stage, setStage] = useState<string>(member.crm_stage ?? "lead");
   const [tier, setTier] = useState<string>(member.membership_tier);
   const [status, setStatus] = useState<string>(member.membership_status);
+  const [accountStatus, setAccountStatus] = useState<AccountLifecycleStatus>(
+    member.account_status ?? "active",
+  );
+  const [accountStatusReason, setAccountStatusReason] = useState<string | null>(
+    member.account_status_reason ?? null,
+  );
+  const [accountActionBusy, setAccountActionBusy] = useState(false);
+  const [signInSyncWarning, setSignInSyncWarning] = useState<string | null>(null);
+  const [banDialogOpen, setBanDialogOpen] = useState(false);
+  const [banReasonDraft, setBanReasonDraft] = useState("");
   const trialExpiry = getMembershipTrialExpiry(member, now);
   const paidPeriod = getPaidMembershipPeriod(member, payment, now, paymentLoadError);
+  const targetIsStaff = roles.some((role) => role === "admin" || role === "super_admin");
+  const canManageAccountLifecycle =
+    member.id !== actorId && (isSuperAdmin || !targetIsStaff);
 
   const reloadBadges = async () => {
     const { data } = await supabase
@@ -1470,19 +1521,12 @@ function MemberDrawer({
   };
 
   useEffect(() => {
-    setTags(member.crm_tags ?? []);
-    setStage(member.crm_stage ?? "lead");
     setTier(member.membership_tier);
     setStatus(member.membership_status);
+    setAccountStatusReason(member.account_status_reason ?? null);
     (async () => {
-      const [{ data: n }, { data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
+      const [{ data: a }, { data: b }, { data: cm }, { data: bk }] = await Promise.all(
         [
-          supabase
-            .from("member_notes")
-            .select("*")
-            .eq("member_id", member.id)
-            .order("pinned", { ascending: false })
-            .order("created_at", { ascending: false }),
           supabase
             .from("admin_audit_log")
             .select("*")
@@ -1503,13 +1547,18 @@ function MemberDrawer({
             .limit(20),
         ],
       );
-      setNotes(n ?? []);
       setAudit(a ?? []);
       setBadges(b ?? []);
       setMemberCops(cm ?? []);
       setBookings(bk ?? []);
     })();
   }, [member.id]);
+
+  useEffect(() => {
+    setAccountStatus(member.account_status ?? "active");
+    setAccountStatusReason(member.account_status_reason ?? null);
+    setSignInSyncWarning(null);
+  }, [member.id, member.account_status, member.account_status_reason]);
 
   const updateProfile = async (patch: Record<string, any>, action: AuditAction, metadata?: any) => {
     const { error } = await supabase
@@ -1522,13 +1571,6 @@ function MemberDrawer({
     onChanged();
   };
 
-  const saveStage = async (val: string) => {
-    setStage(val);
-    await updateProfile({ crm_stage: val }, "member.stage_change", {
-      from: member.crm_stage,
-      to: val,
-    });
-  };
   const saveTier = async (val: string) => {
     setTier(val);
     await updateProfile({ membership_tier: val as any }, "member.tier_change", {
@@ -1549,66 +1591,47 @@ function MemberDrawer({
     );
   };
 
-  const addTag = async () => {
-    const t = tagDraft.trim();
-    if (!t || tags.includes(t)) return;
-    const next = [...tags, t];
-    setTags(next);
-    setTagDraft("");
-    await updateProfile({ crm_tags: next }, "member.tags_change", { added: t });
-  };
-  const removeTag = async (t: string) => {
-    const next = tags.filter((x) => x !== t);
-    setTags(next);
-    await updateProfile({ crm_tags: next }, "member.tags_change", { removed: t });
-  };
+  const changeAccountStatus = async (
+    nextStatus: AccountLifecycleStatus,
+    reason?: string,
+    retrySignInSync = false,
+  ) => {
+    const confirmation: Partial<Record<AccountLifecycleStatus, string>> = {
+      suspended:
+        "Suspend this account? The member can still sign in but will only see an access notice.",
+      deactivated: "Deactivate this account? The member will no longer be able to sign in.",
+      deleted:
+        "Soft delete this account? It will be hidden and sign-in blocked, but its data can be restored.",
+    }[nextStatus];
+    if (!retrySignInSync && confirmation && !window.confirm(confirmation)) return;
 
-  const addNote = async () => {
-    if (!newNote.trim()) return;
-    const { data, error } = await supabase
-      .from("member_notes")
-      .insert({
-        member_id: member.id,
-        author_id: actorId,
-        body: newNote.trim(),
-      })
-      .select()
-      .single();
-    if (error) return toast.error(error.message);
-    setNotes((p) => [data as any, ...p]);
-    setNewNote("");
-    await logAudit({
-      actorId,
-      action: "note.create",
-      targetType: "note",
-      targetId: (data as any).id,
-      metadata: { member_id: member.id },
-    });
-  };
-  const togglePin = async (n: any) => {
-    const { error } = await supabase
-      .from("member_notes")
-      .update({ pinned: !n.pinned })
-      .eq("id", n.id);
-    if (error) return toast.error(error.message);
-    setNotes((p) =>
-      p
-        .map((x) => (x.id === n.id ? { ...x, pinned: !x.pinned } : x))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
-    );
-  };
-  const deleteNote = async (n: any) => {
-    if (!confirm("Delete this note?")) return;
-    const { error } = await supabase.from("member_notes").delete().eq("id", n.id);
-    if (error) return toast.error(error.message);
-    setNotes((p) => p.filter((x) => x.id !== n.id));
-    await logAudit({
-      actorId,
-      action: "note.delete",
-      targetType: "note",
-      targetId: n.id,
-      metadata: { member_id: member.id },
-    });
+    setAccountActionBusy(true);
+    try {
+      const result = await updateAccountLifecycle({
+        data: {
+          targetId: member.id,
+          status: nextStatus,
+          reason,
+        },
+      });
+      setAccountStatus(nextStatus);
+      setAccountStatusReason(
+        nextStatus === "active"
+          ? null
+          : reason?.trim() || (retrySignInSync ? accountStatusReason : null),
+      );
+      setSignInSyncWarning(result.warning);
+      setBanDialogOpen(false);
+      setBanReasonDraft("");
+      if (result.warning) toast.error(result.warning);
+      else if (retrySignInSync) toast.success("Sign-in status synced.");
+      else toast.success(`Account ${ACCOUNT_STATUS_LABELS[nextStatus].toLowerCase()}.`);
+      onChanged();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update account status.");
+    } finally {
+      setAccountActionBusy(false);
+    }
   };
 
   const toggleRole = async (role: "admin" | "super_admin") => {
@@ -1649,7 +1672,7 @@ function MemberDrawer({
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-2xl flex-col overflow-y-auto bg-card shadow-xl cursor-auto"
+        className="flex h-full w-full max-w-xl flex-col overflow-y-auto bg-card shadow-xl cursor-auto"
       >
         <div className="flex items-start justify-between gap-3 border-b p-5">
           <div className="flex items-start gap-3">
@@ -1661,6 +1684,9 @@ function MemberDrawer({
                 {member.organisation_name} · {ORG_TYPE_LABELS[member.organisation_type] ?? ""}
               </div>
               <div className="mt-2 flex flex-wrap gap-1">
+                <span className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                  Account: {ACCOUNT_STATUS_LABELS[accountStatus]}
+                </span>
                 {roles.map((r) => (
                   <span
                     key={r}
@@ -1677,173 +1703,62 @@ function MemberDrawer({
           </button>
         </div>
 
-        {trialExpiry && (
-          <div className="border-b px-5 py-3 text-sm">
-            <div className="text-xs font-medium text-muted-foreground">Trial expiry</div>
-            <div>{trialExpiry.timestamp}</div>
-            <div className="text-xs text-muted-foreground">{trialExpiry.remaining}</div>
-          </div>
-        )}
-
-        {paidPeriod && (
-          <div className="border-b px-5 py-3 text-sm">
-            <div className="text-xs font-medium text-muted-foreground">Paid membership period</div>
-            <div>Upgrade initiated: {paidPeriod.initiatedAt}</div>
-            <div>Payment completed: {paidPeriod.paidAt}</div>
-            <div>Expires: {paidPeriod.expiryDate}</div>
-            <div className="text-xs text-muted-foreground">{paidPeriod.remaining}</div>
-          </div>
-        )}
-        {paymentLoadError && (
-          <div className="border-b px-5 py-3 text-xs text-destructive">
-            Payment history unavailable: {paymentLoadError}
-          </div>
-        )}
-
-        <div className="grid gap-3 border-b p-5 sm:grid-cols-3">
-          <Pick
-            label="Stage"
-            value={stage}
-            onChange={saveStage}
-            options={STAGES.map((s) => ({ value: s.key, label: s.label }))}
-          />
-          <Pick
-            label="Tier"
-            value={tier}
-            onChange={saveTier}
-            options={Object.entries(TIER_LABELS).map(([k, v]) => ({ value: k, label: v }))}
-          />
-          <Pick
-            label="Status"
-            value={status}
-            onChange={saveStatus}
-            options={(status === "pending"
-              ? ["pending", "suspended"]
-              : ["active", "lapsed", "suspended"]
-            ).map((s) => ({ value: s, label: s }))}
-          />
-        </div>
-
-        <Section title="Tags" icon={TagIcon}>
-          <div className="flex flex-wrap gap-1">
-            {tags.map((t) => (
-              <span
-                key={t}
-                className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"
-              >
-                {t}
-                <button
-                  onClick={() => removeTag(t)}
-                  className="text-muted-foreground hover:text-destructive"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-          <div className="mt-2 flex gap-2">
-            <input
-              value={tagDraft}
-              onChange={(e) => setTagDraft(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addTag())}
-              placeholder="Add a tag (e.g. VIP, funder, mentor)…"
-              className="h-9 flex-1 rounded-md border bg-background px-3 text-sm"
+        <Section title="Membership" icon={Briefcase}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Pick
+              label="Tier"
+              value={tier}
+              onChange={saveTier}
+              options={Object.entries(TIER_LABELS).map(([k, v]) => ({ value: k, label: v }))}
             />
-            <button
-              onClick={addTag}
-              className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground"
-            >
-              Add
-            </button>
+            <Pick
+              label="Membership status"
+              value={status}
+              onChange={saveStatus}
+              options={(status === "pending"
+                ? ["pending", "suspended"]
+                : ["active", "lapsed", "suspended"]
+              ).map((s) => ({ value: s, label: s }))}
+            />
           </div>
+          {trialExpiry && (
+            <div className="mt-4 rounded-md border p-3 text-sm">
+              <div className="text-xs font-medium text-muted-foreground">Trial expiry</div>
+              <div>{trialExpiry.timestamp}</div>
+              <div className="text-xs text-muted-foreground">{trialExpiry.remaining}</div>
+            </div>
+          )}
+          {paidPeriod && (
+            <div className="mt-4 rounded-md border p-3 text-sm">
+              <div className="text-xs font-medium text-muted-foreground">
+                Paid membership period
+              </div>
+              <div>Upgrade initiated: {paidPeriod.initiatedAt}</div>
+              <div>Payment completed: {paidPeriod.paidAt}</div>
+              <div>Expires: {paidPeriod.expiryDate}</div>
+              <div className="text-xs text-muted-foreground">{paidPeriod.remaining}</div>
+            </div>
+          )}
+          {paymentLoadError && (
+            <p className="mt-3 text-xs text-destructive">
+              Payment history unavailable: {paymentLoadError}
+            </p>
+          )}
         </Section>
 
-        {isSuperAdmin && (
-          <Section title="Role management" icon={Shield}>
-            <div className="flex flex-wrap gap-2">
-              {(["admin", "super_admin"] as const).map((r) => {
-                const has = roles.includes(r);
-                return (
-                  <button
-                    key={r}
-                    onClick={() => toggleRole(r)}
-                    className={`rounded-md border px-3 py-1.5 text-xs ${has ? "border-destructive bg-destructive/10 text-destructive" : "hover:bg-muted"}`}
-                  >
-                    {has ? `Revoke ${r.replace("_", " ")}` : `Grant ${r.replace("_", " ")}`}
-                  </button>
-                );
-              })}
-            </div>
-          </Section>
-        )}
-
-        <Section title="Private staff notes">
-          <div className="space-y-2">
-            <textarea
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              rows={2}
-              placeholder="Add a CRM note…"
-              className="w-full rounded-md border bg-background p-2 text-sm"
-            />
-            <div className="flex justify-end">
-              <button
-                onClick={addNote}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground"
-              >
-                Add note
-              </button>
-            </div>
-          </div>
-          <div className="mt-3 space-y-2">
-            {notes.map((n) => (
-              <div
-                key={n.id}
-                className={`rounded-md border p-3 text-sm ${n.pinned ? "border-gold/50 bg-gold/10" : ""}`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="whitespace-pre-wrap">{n.body}</p>
-                  <div className="flex gap-1">
-                    <button
-                      onClick={() => togglePin(n)}
-                      className="rounded p-1 text-muted-foreground hover:bg-muted"
-                    >
-                      <Pin className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => deleteNote(n)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-1 text-[10px] text-muted-foreground">
-                  {formatDistanceToNow(new Date(n.created_at), { addSuffix: true })}
-                </div>
+        <Section title="Profile details">
+          <div className="grid gap-3 text-sm sm:grid-cols-2">
+            <Detail label="Role title" value={member.role_title || "—"} />
+            <Detail label="Phone" value={member.phone || "—"} />
+            <Detail label="Location" value={member.location || "—"} />
+            <Detail label="Website" value={member.website_url || "—"} />
+            <Detail label="LinkedIn" value={member.linkedin_url || "—"} />
+            <Detail label="Sectors" value={(member.sectors ?? []).join(", ") || "—"} />
+            <Detail label="SDG focus" value={(member.sdg_focus ?? []).join(", ") || "—"} />
+            {member.bio && (
+              <div className="sm:col-span-2">
+                <Detail label="Bio" value={member.bio} />
               </div>
-            ))}
-            {notes.length === 0 && (
-              <div className="text-xs text-muted-foreground">No notes yet.</div>
-            )}
-          </div>
-        </Section>
-
-        <Section title="Activity timeline" icon={History}>
-          <div className="space-y-2">
-            {audit.map((a) => (
-              <div
-                key={a.id}
-                className="flex items-center justify-between rounded-md border p-2 text-xs"
-              >
-                <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
-                <span className="text-muted-foreground">
-                  {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
-                </span>
-              </div>
-            ))}
-            {audit.length === 0 && (
-              <div className="text-xs text-muted-foreground">No activity logged.</div>
             )}
           </div>
         </Section>
@@ -1885,7 +1800,30 @@ function MemberDrawer({
           )}
         </Section>
 
-        <Section title="Badges" icon={Award}>
+        <Section title="Activity timeline" icon={History}>
+          <div className="space-y-2">
+            {audit.map((a) => (
+              <div key={a.id} className="rounded-md border p-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <code className="rounded bg-muted px-1.5 py-0.5">{a.action}</code>
+                  <span className="text-muted-foreground">
+                    {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
+                  </span>
+                </div>
+                {typeof a.metadata?.reason === "string" && a.metadata.reason && (
+                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                    Reason: {a.metadata.reason}
+                  </p>
+                )}
+              </div>
+            ))}
+            {audit.length === 0 && (
+              <div className="text-xs text-muted-foreground">No activity logged.</div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="Badges" icon={Award} collapsible>
           <div className="flex flex-wrap gap-1">
             {badges.length === 0 && (
               <span className="text-xs text-muted-foreground">No badges yet.</span>
@@ -1969,39 +1907,223 @@ function MemberDrawer({
           </div>
         </Section>
 
-        <Section title="Send a message" icon={MessageSquare}>
-          <AdminSendMessage recipientId={member.id} actorId={actorId} onSent={onChanged} />
-        </Section>
-
-        <Section title="Send a notification" icon={Mail}>
-          <AdminSendNotification recipientIds={[member.id]} onSent={onChanged} />
-        </Section>
-
-        <Section title="Quick actions">
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={`mailto:${member.email}`}
-              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
-            >
-              <Mail className="h-3 w-3" /> Email
-            </a>
-            {member.linkedin_url && (
+        <Section title="Communication" icon={MessageSquare} collapsible>
+          <div className="space-y-4">
+            <AdminSendMessage recipientId={member.id} actorId={actorId} onSent={onChanged} />
+            <AdminSendNotification recipientIds={[member.id]} onSent={onChanged} />
+            <div className="flex flex-wrap gap-2">
               <a
-                href={member.linkedin_url}
-                target="_blank"
-                rel="noreferrer"
+                href={`mailto:${member.email}`}
                 className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
               >
-                <ExternalLink className="h-3 w-3" /> LinkedIn
+                <Mail className="h-3 w-3" /> Email
               </a>
-            )}
-            <a
-              href={`/messages?to=${member.id}`}
-              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
-            >
-              <Mail className="h-3 w-3" /> Open DM
-            </a>
+              {member.linkedin_url && (
+                <a
+                  href={member.linkedin_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
+                >
+                  <ExternalLink className="h-3 w-3" /> LinkedIn
+                </a>
+              )}
+              <a
+                href={`/messages?to=${member.id}`}
+                className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
+              >
+                <Mail className="h-3 w-3" /> Open DM
+              </a>
+            </div>
           </div>
+        </Section>
+
+        {isSuperAdmin && (
+          <Section title="Role management" icon={Shield} collapsible>
+            <div className="flex flex-wrap gap-2">
+              {(["admin", "super_admin"] as const).map((r) => {
+                const has = roles.includes(r);
+                return (
+                  <button
+                    key={r}
+                    onClick={() => toggleRole(r)}
+                    className={`rounded-md border px-3 py-1.5 text-xs ${has ? "border-destructive bg-destructive/10 text-destructive" : "hover:bg-muted"}`}
+                  >
+                    {has ? `Revoke ${r.replace("_", " ")}` : `Grant ${r.replace("_", " ")}`}
+                  </button>
+                );
+              })}
+            </div>
+          </Section>
+        )}
+
+        <Section title="Account lifecycle" icon={Shield}>
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">Account status</span>
+              <span className="rounded bg-muted px-2 py-0.5 text-xs">
+                {ACCOUNT_STATUS_LABELS[accountStatus]}
+              </span>
+            </div>
+            {accountStatus === "banned" && accountStatusReason && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs">
+                Ban reason: {accountStatusReason}
+              </p>
+            )}
+            {canManageAccountLifecycle ? (
+              <>
+                {signInSyncWarning && (
+                  <div className="space-y-2" role="alert">
+                    <p className="text-xs text-destructive">{signInSyncWarning}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() =>
+                        void changeAccountStatus(
+                          accountStatus,
+                          accountStatus === "banned" ? (accountStatusReason ?? "") : undefined,
+                          true,
+                        )
+                      }
+                    >
+                      Retry sign-in access sync
+                    </Button>
+                  </div>
+                )}
+                {!signInSyncWarning &&
+                  (accountStatus === "deactivated" || accountStatus === "deleted") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() =>
+                        void changeAccountStatus(
+                          accountStatus,
+                          accountStatusReason ?? undefined,
+                          true,
+                        )
+                      }
+                    >
+                      Sync sign-in status
+                    </Button>
+                  )}
+                <div className="flex flex-wrap gap-2">
+                  {accountStatus !== "active" && accountStatus !== "deleted" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("active")}
+                    >
+                      {accountStatus === "suspended" || accountStatus === "banned"
+                        ? "Reinstate account"
+                        : "Activate account"}
+                    </Button>
+                  )}
+                  {accountStatus === "active" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("suspended")}
+                    >
+                      Suspend account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" && accountStatus !== "deactivated" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("deactivated")}
+                    >
+                      Deactivate account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" && accountStatus !== "banned" && (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={accountActionBusy}
+                      onClick={() => {
+                        setBanReasonDraft("");
+                        setBanDialogOpen(true);
+                      }}
+                    >
+                      Ban account
+                    </Button>
+                  )}
+                  {accountStatus !== "deleted" ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("deleted")}
+                    >
+                      Delete
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={accountActionBusy}
+                      onClick={() => void changeAccountStatus("active")}
+                    >
+                      Restore account
+                    </Button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Only a super admin can manage staff accounts, and admins cannot change their own
+                account status.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Account access is separate from membership status, tier, and payment history.
+            </p>
+          </div>
+          <Dialog open={banDialogOpen} onOpenChange={setBanDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Ban account</DialogTitle>
+              </DialogHeader>
+              <p className="text-sm text-muted-foreground">
+                The member will be blocked from signing in. A reason is required and recorded in
+                the admin audit log.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="account-ban-reason">Reason (required)</Label>
+                <Textarea
+                  id="account-ban-reason"
+                  value={banReasonDraft}
+                  onChange={(event) => setBanReasonDraft(event.target.value)}
+                  maxLength={1000}
+                  rows={4}
+                />
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBanDialogOpen(false)}
+                  disabled={accountActionBusy}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={accountActionBusy || !banReasonDraft.trim()}
+                  onClick={() => void changeAccountStatus("banned", banReasonDraft)}
+                >
+                  Ban account
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </Section>
       </aside>
     </div>
@@ -2012,11 +2134,27 @@ function Section({
   title,
   icon: Icon,
   children,
+  collapsible = false,
 }: {
   title: string;
   icon?: any;
   children: React.ReactNode;
+  collapsible?: boolean;
 }) {
+  if (collapsible) {
+    return (
+      <details className="group border-b p-5">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden">
+          <span className="inline-flex items-center gap-2">
+            {Icon && <Icon className="h-3.5 w-3.5" />} {title}
+          </span>
+          <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="mt-3">{children}</div>
+      </details>
+    );
+  }
+
   return (
     <section className="border-b p-5">
       <h3 className="mb-2 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -3885,7 +4023,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
     return m;
   }, [members]);
 
-  const rows = useMemo(() => {
+  const allRows = useMemo(() => {
     const appsByEmail = new Map<string, AppRow[]>();
     const appsByPaymentReference = new Map<string, AppRow>();
     for (const app of apps) {
@@ -3933,8 +4071,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         payments: [],
         successfulAmountKobo: 0,
       }));
+    return [...paymentRows, ...applicationRows];
+  }, [apps, pays]);
+
+  const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return [...paymentRows, ...applicationRows]
+    return allRows
       .filter((row) => {
         const app = row.app;
         const payment = row.payment;
@@ -3972,7 +4114,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         const bDate = b.payment?.paid_at ?? b.payment?.created_at ?? b.app?.created_at ?? "";
         return bDate.localeCompare(aDate);
       });
-  }, [apps, pays, q, profileByEmail, requestedTierFilter, paymentFilter, accountTierFilter]);
+  }, [allRows, q, profileByEmail, requestedTierFilter, paymentFilter, accountTierFilter]);
 
   const totals = useMemo(() => {
     const paid = pays.filter((p) => p.status === "success");
@@ -3987,12 +4129,12 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
       if (payment.status !== "success") pendingEmails.add(email);
     }
     return {
-      apps: apps.length,
+      memberships: allRows.length,
       pendingPay: pendingEmails.size,
       collected: paid.reduce((s, p) => s + (p.amount_kobo ?? 0), 0),
       paidCount: paid.length,
     };
-  }, [apps, pays, payByEmail]);
+  }, [apps, pays, payByEmail, allRows]);
 
   return (
     <div className="flex-1 p-6 lg:p-8">
@@ -4002,7 +4144,7 @@ function ApplicationsTab({ members }: { members: Profile[] }) {
         paid tiers are granted after payment verification.
       </p>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Membership" value={loading ? "—" : totals.apps} />
+        <MetricCard label="Membership" value={loading ? "—" : totals.memberships} />
         <MetricCard
           label="Awaiting payment"
           value={loading ? "—" : totals.pendingPay}

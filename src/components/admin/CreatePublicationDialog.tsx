@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/lib/auth";
@@ -19,6 +19,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CustomSelect } from "@/components/ui/custom-select";
+import {
+  cropPublicationCover,
+  DEFAULT_COVER_CROP,
+  PublicationCoverCropControl,
+  type CoverCropPosition,
+} from "@/components/admin/PublicationCoverCropControl";
 
 type PublicationInsert = Database["public"]["Tables"]["knowledge_resources"]["Insert"];
 type ResourceType = Database["public"]["Enums"]["resource_type"];
@@ -45,37 +51,31 @@ export function CreatePublicationDialog({
   const [publicationPdf, setPublicationPdf] = useState<File | null>(null);
   const [summaryUrl, setSummaryUrl] = useState("");
   const [coverImage, setCoverImage] = useState<File | null>(null);
-  const [coverImagePreview, setCoverImagePreview] = useState<string | null>(null);
+  const [coverImageCrop, setCoverImageCrop] = useState<CoverCropPosition>(DEFAULT_COVER_CROP);
   const [saving, setSaving] = useState(false);
   const coverImageInput = useRef<HTMLInputElement>(null);
   const publicationPdfInput = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!coverImage) {
-      setCoverImagePreview(null);
-      return;
-    }
-    const previewUrl = URL.createObjectURL(coverImage);
-    setCoverImagePreview(previewUrl);
-    return () => URL.revokeObjectURL(previewUrl);
-  }, [coverImage]);
-
   const selectCoverImage = (file: File | null) => {
     if (!file) {
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       return;
     }
     if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) {
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       toast.error("Choose a JPEG, PNG, WebP, or GIF image.");
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       toast.error("Cover image must be 5 MB or smaller.");
       return;
     }
     setCoverImage(file);
+    setCoverImageCrop(DEFAULT_COVER_CROP);
   };
 
   const save = async () => {
@@ -166,10 +166,13 @@ export function CreatePublicationDialog({
       let coverImageUrl: string | null = null;
       let uploadedImagePath: string | null = null;
       if (coverImage) {
-        uploadedImagePath = `${user.id}/${crypto.randomUUID()}.${imageExtensions[coverImage.type]}`;
+        const adjustedCover = await cropPublicationCover(coverImage, coverImageCrop);
+        const imageExtension = imageExtensions[adjustedCover.type];
+        if (!imageExtension) throw new Error("The adjusted cover image has an unsupported format.");
+        uploadedImagePath = `${user.id}/${crypto.randomUUID()}.${imageExtension}`;
         const { error: uploadError } = await supabase.storage
           .from("knowledge-resource-images")
-          .upload(uploadedImagePath, coverImage, { contentType: coverImage.type });
+          .upload(uploadedImagePath, adjustedCover, { contentType: adjustedCover.type });
         if (uploadError) {
           if (uploadedPdfPath) {
             const { error: cleanupError } = await supabase.storage
@@ -234,6 +237,7 @@ export function CreatePublicationDialog({
       if (publicationPdfInput.current) publicationPdfInput.current.value = "";
       setSummaryUrl("");
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       if (coverImageInput.current) coverImageInput.current.value = "";
       await onCreated();
     } catch (error) {
@@ -398,20 +402,21 @@ export function CreatePublicationDialog({
                   event.currentTarget.value = "";
                 }}
               />
-              {coverImagePreview && (
+              {coverImage && (
                 <div className="space-y-2">
-                  <img
-                    src={coverImagePreview}
-                    alt="Publication cover preview"
-                    className="mt-2 max-h-48 w-full rounded-md object-cover"
+                  <PublicationCoverCropControl
+                    file={coverImage}
+                    position={coverImageCrop}
+                    onPositionChange={setCoverImageCrop}
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => setCoverImage(null)}
-                    className="text-sm text-muted-foreground underline hover:text-foreground"
                   >
                     Remove image
-                  </button>
+                  </Button>
                   <p className="text-xs text-muted-foreground">{coverImage?.name}</p>
                 </div>
               )}

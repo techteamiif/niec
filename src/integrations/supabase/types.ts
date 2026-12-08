@@ -44,6 +44,29 @@ export type Database = {
         }
         Relationships: []
       }
+      account_lifecycle_refresh: {
+        Row: {
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "account_lifecycle_refresh_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       comments: {
         Row: {
           author_id: string
@@ -1049,6 +1072,11 @@ export type Database = {
       }
       profiles: {
         Row: {
+          account_deleted_at: string | null
+          account_status: Database["public"]["Enums"]["account_status"]
+          account_status_reason: string | null
+          account_status_updated_at: string
+          account_status_updated_by: string | null
           application_data: Json
           approved_at: string | null
           approved_by: string | null
@@ -1081,6 +1109,11 @@ export type Database = {
           website_url: string | null
         }
         Insert: {
+          account_deleted_at?: string | null
+          account_status?: Database["public"]["Enums"]["account_status"]
+          account_status_reason?: string | null
+          account_status_updated_at?: string
+          account_status_updated_by?: string | null
           application_data?: Json
           approved_at?: string | null
           approved_by?: string | null
@@ -1113,6 +1146,11 @@ export type Database = {
           website_url?: string | null
         }
         Update: {
+          account_deleted_at?: string | null
+          account_status?: Database["public"]["Enums"]["account_status"]
+          account_status_reason?: string | null
+          account_status_updated_at?: string
+          account_status_updated_by?: string | null
           application_data?: Json
           approved_at?: string | null
           approved_by?: string | null
@@ -1389,6 +1427,11 @@ export type Database = {
       admin_get_profiles: {
         Args: { _ids: string[] }
         Returns: {
+          account_deleted_at: string | null
+          account_status: Database["public"]["Enums"]["account_status"]
+          account_status_reason: string | null
+          account_status_updated_at: string
+          account_status_updated_by: string | null
           application_data: Json
           approved_at: string | null
           approved_by: string | null
@@ -1430,6 +1473,11 @@ export type Database = {
       admin_list_profiles: {
         Args: never
         Returns: {
+          account_deleted_at: string | null
+          account_status: Database["public"]["Enums"]["account_status"]
+          account_status_reason: string | null
+          account_status_updated_at: string
+          account_status_updated_by: string | null
           application_data: Json
           approved_at: string | null
           approved_by: string | null
@@ -1474,6 +1522,15 @@ export type Database = {
           _key: string
           _label: string
           _user_id: string
+        }
+        Returns: undefined
+      }
+      admin_set_account_lifecycle: {
+        Args: {
+          _actor_id: string
+          _reason?: string | null
+          _status: Database["public"]["Enums"]["account_status"]
+          _target_id: string
         }
         Returns: undefined
       }
@@ -1528,6 +1585,11 @@ export type Database = {
       get_my_profile: {
         Args: never
         Returns: {
+          account_deleted_at: string | null
+          account_status: Database["public"]["Enums"]["account_status"]
+          account_status_reason: string | null
+          account_status_updated_at: string
+          account_status_updated_by: string | null
           application_data: Json
           approved_at: string | null
           approved_by: string | null
@@ -1638,6 +1700,7 @@ export type Database = {
     }
     Enums: {
       app_role: "member" | "admin" | "super_admin"
+      account_status: "active" | "suspended" | "deactivated" | "banned" | "deleted"
       cop_role: "chair" | "co_chair" | "steward"
       cop_type:
         | "icc"

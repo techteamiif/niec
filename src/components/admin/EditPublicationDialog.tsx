@@ -15,6 +15,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  cropPublicationCover,
+  DEFAULT_COVER_CROP,
+  PublicationCoverCropControl,
+  type CoverCropPosition,
+} from "@/components/admin/PublicationCoverCropControl";
 
 export type PublicationEditRecord = Pick<
   Database["public"]["Tables"]["knowledge_resources"]["Row"],
@@ -39,7 +45,7 @@ export function EditPublicationDialog({
   const [fileUrl, setFileUrl] = useState("");
   const [publicationPdf, setPublicationPdf] = useState<File | null>(null);
   const [coverImage, setCoverImage] = useState<File | null>(null);
-  const [coverImagePreview, setCoverImagePreview] = useState<string | null>(null);
+  const [coverImageCrop, setCoverImageCrop] = useState<CoverCropPosition>(DEFAULT_COVER_CROP);
   const [removeCurrentCover, setRemoveCurrentCover] = useState(false);
   const [saving, setSaving] = useState(false);
   const coverImageInput = useRef<HTMLInputElement>(null);
@@ -53,35 +59,29 @@ export function EditPublicationDialog({
     setFileUrl(/^https?:\/\//i.test(record.file_url) ? record.file_url : "");
     setPublicationPdf(null);
     setCoverImage(null);
+    setCoverImageCrop(DEFAULT_COVER_CROP);
     setRemoveCurrentCover(false);
     if (coverImageInput.current) coverImageInput.current.value = "";
     if (publicationPdfInput.current) publicationPdfInput.current.value = "";
   }, [record, open]);
 
-  useEffect(() => {
-    if (!coverImage) {
-      setCoverImagePreview(null);
-      return;
-    }
-    const previewUrl = URL.createObjectURL(coverImage);
-    setCoverImagePreview(previewUrl);
-    return () => URL.revokeObjectURL(previewUrl);
-  }, [coverImage]);
-
   const selectCoverImage = (file: File | null) => {
     if (!file) return;
     if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) {
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       toast.error("Choose a JPEG, PNG, WebP, or GIF image.");
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
       setCoverImage(null);
+      setCoverImageCrop(DEFAULT_COVER_CROP);
       toast.error("Cover image must be 5 MB or smaller.");
       return;
     }
     setRemoveCurrentCover(false);
     setCoverImage(file);
+    setCoverImageCrop(DEFAULT_COVER_CROP);
   };
 
   const selectPublicationPdf = (file: File | null) => {
@@ -147,19 +147,20 @@ export function EditPublicationDialog({
       }
 
       if (coverImage) {
+        const adjustedCover = await cropPublicationCover(coverImage, coverImageCrop);
         const extensionByType: Record<string, string> = {
           "image/jpeg": "jpg",
           "image/png": "png",
           "image/webp": "webp",
           "image/gif": "gif",
         };
-        const extension = extensionByType[coverImage.type];
+        const extension = extensionByType[adjustedCover.type];
         if (!extension) throw new Error("Choose a valid cover image.");
 
         uploadedImagePath = `${user.id}/${crypto.randomUUID()}.${extension}`;
         const { error: uploadError } = await supabase.storage
           .from("knowledge-resource-images")
-          .upload(uploadedImagePath, coverImage, { contentType: coverImage.type });
+          .upload(uploadedImagePath, adjustedCover, { contentType: adjustedCover.type });
         if (uploadError) {
           uploadedImagePath = null;
           throw new Error(`Could not upload cover image: ${uploadError.message}`);
@@ -226,7 +227,7 @@ export function EditPublicationDialog({
 
   if (!record) return null;
 
-  const previewUrl = coverImagePreview ?? (removeCurrentCover ? null : record.cover_image_url);
+  const previewUrl = removeCurrentCover ? null : record.cover_image_url;
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && !saving && onClose()}>
@@ -264,27 +265,47 @@ export function EditPublicationDialog({
                   event.currentTarget.value = "";
                 }}
               />
-              {previewUrl && (
+              {coverImage && (
                 <div className="space-y-2">
-                  <img
-                    src={previewUrl}
-                    alt="Publication cover preview"
-                    className="mt-2 max-h-48 w-full rounded-md object-cover"
+                  <PublicationCoverCropControl
+                    file={coverImage}
+                    position={coverImageCrop}
+                    onPositionChange={setCoverImageCrop}
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => {
-                      if (coverImage) {
-                        setCoverImage(null);
-                      } else {
-                        setRemoveCurrentCover(true);
-                      }
+                      setCoverImage(null);
+                      setCoverImageCrop(DEFAULT_COVER_CROP);
                     }}
-                    className="text-sm text-muted-foreground underline hover:text-foreground"
                   >
-                    {coverImage ? "Cancel replacement" : "Remove image"}
-                  </button>
-                  {coverImage && <p className="text-xs text-muted-foreground">{coverImage.name}</p>}
+                    Cancel replacement
+                  </Button>
+                  <p className="text-xs text-muted-foreground">{coverImage.name}</p>
+                </div>
+              )}
+              {previewUrl && !coverImage && (
+                <div className="space-y-2">
+                  <div className="aspect-video w-full overflow-hidden rounded-md border bg-muted">
+                    <img
+                      src={previewUrl}
+                      alt="Current publication cover"
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    To adjust this crop, choose the original image file again.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRemoveCurrentCover(true)}
+                  >
+                    Remove image
+                  </Button>
                 </div>
               )}
               {removeCurrentCover && !coverImage && (
