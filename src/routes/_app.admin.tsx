@@ -150,6 +150,11 @@ function getAccountStatusLabel(status: unknown): string {
   return ACCOUNT_STATUS_LABELS.active;
 }
 
+function isOrganisationAccount(member: Profile): boolean {
+  const organisationName = member.organisation_name?.trim();
+  return Boolean(organisationName) && organisationName !== "Individual member";
+}
+
 type Profile = any;
 type Role = { user_id: string; role: "member" | "admin" | "super_admin" };
 type MembershipPaymentSummary = Pick<
@@ -172,6 +177,7 @@ function AdminCRM() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [tierFilter, setTierFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
+  const [organisationTypeFilter, setOrganisationTypeFilter] = useState<string>("all");
   const [selected, setSelected] = useState<Profile | null>(null);
   const [page, setPage] = useState(1);
   const bulkSelection = useBulkSelection();
@@ -260,6 +266,11 @@ function AdminCRM() {
       if (stageFilter !== "all" && m.crm_stage !== stageFilter) return false;
       if (tierFilter !== "all" && m.membership_tier !== tierFilter) return false;
       if (tagFilter !== "all" && !(m.crm_tags ?? []).includes(tagFilter)) return false;
+      if (
+        organisationTypeFilter !== "all" &&
+        (!isOrganisationAccount(m) || m.organisation_type !== organisationTypeFilter)
+      )
+        return false;
       if (search) {
         const s = search.toLowerCase();
         const hay =
@@ -268,7 +279,7 @@ function AdminCRM() {
       }
       return true;
     });
-  }, [members, search, stageFilter, statusFilter, tierFilter, tagFilter]);
+  }, [members, search, stageFilter, statusFilter, tierFilter, tagFilter, organisationTypeFilter]);
 
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -287,6 +298,7 @@ function AdminCRM() {
     membership_status: statusFilter,
     tier: tierFilter,
     tag: tagFilter,
+    organisation_type: organisationTypeFilter,
   };
 
   useEffect(() => {
@@ -320,6 +332,7 @@ function AdminCRM() {
     setStatusFilter("all");
     setTierFilter("all");
     setTagFilter("all");
+    setOrganisationTypeFilter("all");
     bulkSelection.clear();
     lastSelectedIndex.current = null;
     setPage(1);
@@ -327,12 +340,19 @@ function AdminCRM() {
 
   const exportMembers = (exportRows: Profile[]) => {
     const columns = [
-      { label: "Name", value: (member: Profile) => member.full_name },
-      { label: "Email", value: (member: Profile) => member.email },
-      { label: "Organisation", value: (member: Profile) => member.organisation_name },
+      {
+        label: "Member",
+        value: (member: Profile) =>
+          isOrganisationAccount(member) ? member.organisation_name : member.full_name,
+      },
+      {
+        label: "Account type",
+        value: (member: Profile) => (isOrganisationAccount(member) ? "Organisation" : "Individual"),
+      },
       {
         label: "Organisation type",
-        value: (member: Profile) => ORG_TYPE_LABELS[member.organisation_type] ?? "",
+        value: (member: Profile) =>
+          isOrganisationAccount(member) ? (ORG_TYPE_LABELS[member.organisation_type] ?? "") : "",
       },
       {
         label: "Account status",
@@ -441,7 +461,7 @@ function AdminCRM() {
               <MetricCard label="Active" value={counts.active} tone="text-primary" />
               <MetricCard label="Suspended" value={counts.suspended} tone="text-destructive" />
             </div>
-            <div className="mx-6 mb-5 mt-3 grid grid-cols-1 items-center gap-2 rounded-xl border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(220px,1.5fr)_repeat(4,minmax(120px,1fr))_auto] lg:mx-10">
+            <div className="mx-6 mb-5 mt-3 grid grid-cols-1 items-center gap-2 rounded-xl border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(220px,1.5fr)_repeat(5,minmax(120px,1fr))_auto] lg:mx-10">
               <input
                 value={search}
                 onChange={(e) => updateFilter(() => setSearch(e.target.value))}
@@ -500,11 +520,25 @@ function AdminCRM() {
                   </option>
                 ))}
               </CustomSelect>
+              <CustomSelect
+                value={organisationTypeFilter}
+                onValueChange={(value) => updateFilter(() => setOrganisationTypeFilter(value))}
+                aria-label="Filter by organisation type"
+                className="h-9 rounded-md border bg-background px-2 text-sm text-foreground"
+              >
+                <option value="all">All org types</option>
+                {Object.entries(ORG_TYPE_LABELS).map(([type, label]) => (
+                  <option key={type} value={type}>
+                    {label}
+                  </option>
+                ))}
+              </CustomSelect>
               {(search.trim() ||
                 stageFilter !== "all" ||
                 statusFilter !== "all" ||
                 tierFilter !== "all" ||
-                tagFilter !== "all") && (
+                tagFilter !== "all" ||
+                organisationTypeFilter !== "all") && (
                 <button
                   type="button"
                   onClick={clearFilters}
@@ -569,7 +603,7 @@ function AdminCRM() {
                           />
                         </th>
                         <th className="p-3">Member</th>
-                        <th className="p-3">Organisation</th>
+                        <th className="p-3">Account type</th>
                         <th className="p-3">Account</th>
                         <th className="p-3">Tier</th>
                         <th className="p-3">Membership</th>
@@ -605,17 +639,14 @@ function AdminCRM() {
                             </td>
                             <td className="p-3">
                               <div className="min-w-0">
-                                <div className="truncate font-medium">{m.full_name || "—"}</div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                  {m.email}
+                                <div className="truncate font-medium">
+                                  {(isOrganisationAccount(m) ? m.organisation_name : m.full_name) ||
+                                    "—"}
                                 </div>
                               </div>
                             </td>
                             <td className="p-3 text-muted-foreground">
-                              <div className="truncate">{m.organisation_name || "—"}</div>
-                              <div className="text-[11px]">
-                                {ORG_TYPE_LABELS[m.organisation_type] ?? ""}
-                              </div>
+                              {isOrganisationAccount(m) ? "Organisation" : "Individual"}
                             </td>
                             <td className="p-3">
                               <span

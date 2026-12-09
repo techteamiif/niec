@@ -234,13 +234,15 @@ export function UserBulkActions({
       body: body.trim(),
     };
     const rpcAction = action === "change_tier" ? "change_tier" : action;
+    const hasOrganisationTypeFilter =
+      selection.mode === "all_matching" && selection.filters.organisation_type !== "all";
 
     const runBatch = async (
       userIds: string[] | null,
       afterId: string | null,
     ): Promise<BulkResult[]> => {
       const filters: Json | null =
-        selection.mode === "all_matching"
+        userIds === null && selection.mode === "all_matching"
           ? {
               search: selection.filters.search,
               stage: selection.filters.stage,
@@ -254,7 +256,10 @@ export function UserBulkActions({
         _operation_id: currentOperationId,
         _user_ids: userIds,
         _filters: filters,
-        _excluded_ids: selection.mode === "all_matching" ? Array.from(selection.excluded_ids) : [],
+        _excluded_ids:
+          userIds === null && selection.mode === "all_matching"
+            ? Array.from(selection.excluded_ids)
+            : [],
         _after_id: afterId,
         _params: params,
       });
@@ -263,8 +268,11 @@ export function UserBulkActions({
     };
 
     try {
-      if (selection.mode === "ids") {
-        const ids = Array.from(selection.ids);
+      if (selection.mode === "ids" || hasOrganisationTypeFilter) {
+        const ids =
+          selection.mode === "ids"
+            ? Array.from(selection.ids)
+            : selectedProfiles.map((profile) => profile.id);
         for (let start = 0; start < ids.length; start += BATCH_SIZE) {
           const batch = await runBatch(ids.slice(start, start + BATCH_SIZE), null);
           recordResults(batch);

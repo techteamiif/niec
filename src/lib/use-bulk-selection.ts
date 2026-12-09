@@ -6,6 +6,7 @@ export type BulkUserFilters = {
   membership_status: string;
   tier: string;
   tag: string;
+  organisation_type: string;
 };
 
 export type BulkSelection =
